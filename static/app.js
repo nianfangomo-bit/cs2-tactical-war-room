@@ -499,8 +499,8 @@
           <span class="hint">${k.sec}s</span>
         </div>
         <div class="kill-bottom">
-          <span class="kill-meta">${k.weapon}${k.headshot ? ' · 💥爆头' : ''}</span>
-          <button class="btn btn-xs btn-primary btn-review">前3s 0.5x 看瞄准</button>
+          <span class="kill-meta">${k.weapon}${k.headshot ? ' · 爆头' : ''}</span>
+          <button class="btn btn-xs btn-primary btn-review">慢放 3s</button>
         </div>
       `;
       div.querySelector('.btn-review').addEventListener('click', () => jumpToKillReview(k));
@@ -532,7 +532,7 @@
         </div>
         <div class="util-bottom">
           <span class="kill-meta"><span class="${tCls}">${lu.thrower}</span> · ${lu.team}</span>
-          <button class="btn btn-xs btn-primary btn-watch-util">看怎么丢</button>
+          <button class="btn btn-xs btn-primary btn-watch-util">看投掷</button>
         </div>
       `;
       div.querySelector('.btn-watch-util').addEventListener('click', () => jumpToUtilReview(lu));
@@ -1312,7 +1312,7 @@
     const toggleFocusCanvas = (forceVal) => {
       const next = typeof forceVal === 'boolean' ? forceVal : !document.body.classList.contains('focus-canvas');
       document.body.classList.toggle('focus-canvas', next);
-      $('btnFocusCanvas').textContent = next ? '◧ 恢复侧栏 (F)' : '⛶ 专注大屏 (F)';
+      $('btnFocusCanvas').textContent = next ? '恢复侧栏' : '专注大屏';
       $('btnFocusCanvas').classList.toggle('btn-primary', next);
       $('btnFocusCanvas').classList.toggle('btn-glass', !next);
     };
@@ -1590,7 +1590,7 @@
     }
     if (params.get('focus') === '1') {
       document.body.classList.add('focus-canvas');
-      $('btnFocusCanvas').textContent = '◧ 恢复侧栏 (F)';
+      $('btnFocusCanvas').textContent = '恢复侧栏';
       $('btnFocusCanvas').classList.add('btn-primary');
       $('btnFocusCanvas').classList.remove('btn-glass');
     }
