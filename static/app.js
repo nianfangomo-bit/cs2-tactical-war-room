@@ -847,7 +847,8 @@
     if (!wrap || !active) return;
 
     const mapName = active.map_name;
-    const cfg = radar && radar.mapData ? radar.mapData[mapName] : null;
+    if (radar) radar.ensureFallbackBounds(active);
+    const cfg = radar ? (radar.mapData[mapName] || radar.fallbackBounds[mapName]) : null;
     const soloSid = state.routePlayerId !== 'ALL' ? state.routePlayerId : null;
 
     // Collect matching rounds across all checked demos of the same map
@@ -938,8 +939,12 @@
     }
 
     gridCache = { mapName, mapImg, cfg, items };
-    if (mapImg.complete) drawGridFrames(state.routeMaxSec);
-    else mapImg.onload = () => drawGridFrames(state.routeMaxSec);
+    const triggerDraw = () => drawGridFrames(state.routeMaxSec);
+    if (mapImg.complete) triggerDraw();
+    else {
+      mapImg.onload = triggerDraw;
+      mapImg.onerror = triggerDraw;
+    }
   }
 
   // ---------- Route Overlay Aggregation ----------

@@ -18,7 +18,7 @@ class TacticalRadar {
   }
 
   async loadMapMetadata() {
-    const res = await fetch('/maps/map-data.json');
+    const res = await fetch(`/maps/map-data.json?t=${Date.now()}`, { cache: 'no-store' });
     this.mapData = await res.json();
   }
 
