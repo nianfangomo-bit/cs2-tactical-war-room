@@ -142,6 +142,21 @@ def generate_practice_cfg(
     }
 
 
+def pick_video_encoder(ffmpeg: str) -> List[str]:
+    """Auto-detect best available H.264 encoder in the user's FFmpeg build."""
+    try:
+        out = subprocess.check_output([ffmpeg, "-hide_banner", "-encoders"], text=True, stderr=subprocess.DEVNULL, timeout=5)
+    except Exception:
+        return ["-c:v", "mpeg4", "-q:v", "4"]
+    if "libx264" in out:
+        return ["-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p"]
+    if "h264_nvenc" in out:
+        return ["-c:v", "h264_nvenc", "-preset", "fast", "-pix_fmt", "yuv420p"]
+    if "h264_mf" in out:
+        return ["-c:v", "h264_mf", "-pix_fmt", "nv12"]
+    return ["-c:v", "mpeg4", "-q:v", "4"]
+
+
 class FFmpegBatchRecorder:
     """
     Automated unattended tactical video recorder:
@@ -282,6 +297,7 @@ class FFmpegBatchRecorder:
                 record_dur = max(2.0, duration_sec / max(0.25, timescale))
                 input_target = f"title={window_title}" if window_title else "desktop"
 
+                enc_args = pick_video_encoder(ffmpeg)
                 cmd = [
                     ffmpeg, "-y",
                     "-f", "gdigrab",
@@ -289,9 +305,8 @@ class FFmpegBatchRecorder:
                     "-i", input_target,
                     "-t", f"{record_dur:.2f}",
                     "-vf", vf,
-                    "-c:v", "libx264",
-                    "-preset", "veryfast",
-                    "-pix_fmt", "yuv420p",
+                    *enc_args,
+                    "-movflags", "+faststart",
                     str(out_file),
                 ]
                 proc = subprocess.run(cmd, capture_output=True, text=True, timeout=int(record_dur) + 25)
