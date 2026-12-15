@@ -137,7 +137,8 @@
           <select id="routePlayerFilter" class="select-sm select-player" title="只看单个选手的专属轨迹">
             <option value="ALL">全部选手 (5v5)</option>
           </select>
-          <button class="btn btn-xs btn-primary" id="btnRoutePlay" title="让多回合路线从 0s 到 25s 同步动态起跑">▶ 同步起跑</button>
+          <label class="opt-check"><input type="checkbox" id="optRouteNades" checked /> 道具</label>
+          <button class="btn btn-xs btn-primary" id="btnRoutePlay" title="让多回合路线与道具从 0s 到 25s 同步动态起跑">▶ 同步起跑</button>
           <label class="range-wrap">
             <span>前 <strong id="routeSecVal">18.0</strong>s</span>
             <input type="range" id="routeSecSlider" min="0" max="25" step="0.1" value="18" />

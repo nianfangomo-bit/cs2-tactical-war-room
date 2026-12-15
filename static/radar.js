@@ -580,13 +580,88 @@ class TacticalRadar {
   }
 
   renderRouteOverlay(state) {
-    const { mapName, paths, maxSec, focusSteamId, soloPlayer } = state;
+    const { mapName, paths, nades, maxSec, focusSteamId, soloPlayer, showNades } = state;
     this.lastRenderedPlayers = [];
     this._drawMapBackground(mapName, null);
-    if (!mapName || !paths || !paths.length) return;
+    if (!mapName) return;
 
     const ctx = this.ctx;
+    const scaleUnit = this.viewRect.size / 1024;
+
+    // 1. Render utilities (smoke / molotov / flash / HE) thrown up to maxSec
+    if (showNades && nades && nades.length) {
+      for (const g of nades) {
+        const detSec = g.sec !== undefined ? g.sec : 0;
+        const throwSec = g.throw_sec !== undefined ? g.throw_sec : Math.max(0, detSec - 1.5);
+        if (maxSec < throwSec) continue;
+
+        const sp = this.worldToScreen(g.x, g.y, mapName);
+        if (!sp) continue;
+
+        // Draw throw line from thrower position to detonation point
+        if (g.throw_x !== undefined && g.throw_y !== undefined) {
+          const p0 = this.worldToScreen(g.throw_x, g.throw_y, mapName);
+          if (p0) {
+            ctx.save();
+            ctx.setLineDash([4, 4]);
+            ctx.strokeStyle =
+              g.kind === 'molotov' ? 'rgba(251, 146, 60, 0.72)'
+                : g.kind === 'smoke' ? 'rgba(226, 232, 240, 0.65)'
+                  : g.kind === 'he' ? 'rgba(244, 63, 94, 0.72)'
+                    : 'rgba(250, 204, 21, 0.72)';
+            ctx.lineWidth = 1.6;
+            ctx.beginPath();
+            ctx.moveTo(p0.sx, p0.sy);
+            ctx.lineTo(sp.sx, sp.sy);
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
+
+        if (maxSec < detSec) continue;
+
+        ctx.save();
+        if (g.kind === 'smoke') {
+          const r = Math.max(14, scaleUnit * 30);
+          ctx.fillStyle = 'rgba(226, 232, 240, 0.36)';
+          ctx.strokeStyle = 'rgba(248, 250, 252, 0.85)';
+          ctx.lineWidth = 1.6;
+          ctx.beginPath(); ctx.arc(sp.sx, sp.sy, r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+          ctx.fillStyle = '#0f172a'; ctx.font = 'bold 10px sans-serif'; ctx.textAlign = 'center';
+          ctx.fillText('烟', sp.sx, sp.sy + 3.5);
+        } else if (g.kind === 'molotov') {
+          const r = Math.max(13, scaleUnit * 28);
+          ctx.fillStyle = 'rgba(239, 68, 68, 0.36)';
+          ctx.strokeStyle = 'rgba(251, 146, 60, 0.95)';
+          ctx.lineWidth = 1.8;
+          ctx.beginPath(); ctx.arc(sp.sx, sp.sy, r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+          ctx.fillStyle = '#fff7ed'; ctx.font = 'bold 10px sans-serif'; ctx.textAlign = 'center';
+          ctx.fillText('火', sp.sx, sp.sy + 3.5);
+        } else if (g.kind === 'he') {
+          const r = Math.max(11, scaleUnit * 22);
+          ctx.fillStyle = 'rgba(244, 63, 94, 0.28)';
+          ctx.strokeStyle = 'rgba(244, 63, 94, 0.92)';
+          ctx.lineWidth = 1.8;
+          ctx.beginPath(); ctx.arc(sp.sx, sp.sy, r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+          ctx.fillStyle = '#fff1f2'; ctx.font = 'bold 10px sans-serif'; ctx.textAlign = 'center';
+          ctx.fillText('雷', sp.sx, sp.sy + 3.5);
+        } else if (g.kind === 'flash') {
+          const r = Math.max(9, scaleUnit * 16);
+          ctx.fillStyle = 'rgba(254, 249, 195, 0.42)';
+          ctx.strokeStyle = 'rgba(250, 204, 21, 0.92)';
+          ctx.lineWidth = 1.6;
+          ctx.beginPath(); ctx.arc(sp.sx, sp.sy, r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+          ctx.fillStyle = '#854d0e'; ctx.font = 'bold 10px sans-serif'; ctx.textAlign = 'center';
+          ctx.fillText('闪', sp.sx, sp.sy + 3.5);
+        }
+        ctx.restore();
+      }
+    }
+
+    if (!paths || !paths.length) return;
+
     const soloPalette = ['#fbbf24', '#38bdf8', '#fb7185', '#4ade80', '#c084fc', '#f97316', '#2dd4bf', '#facc15'];
+    const pendingLabels = [];
 
     paths.forEach((item, idx) => {
       const raw = item.points || [];
@@ -650,7 +725,7 @@ class TacticalRadar {
       ctx.stroke();
       ctx.shadowBlur = 0;
 
-      // Draw endpoint dot + direction arrow (+ round badge in solo player mode)
+      // Draw endpoint dot + direction arrow
       if (lastSp) {
         const endColor = soloPlayer ? strokeColor : (isFocus ? '#fbbf24' : `rgba(${baseColor}, ${Math.min(1, alpha + 0.35)})`);
         ctx.fillStyle = endColor;
@@ -672,18 +747,69 @@ class TacticalRadar {
         }
 
         if (soloPlayer) {
-          const tag = `R${item.round}${item.econLabel ? '·' + item.econLabel : ''}`;
-          ctx.font = 'bold 10px sans-serif';
-          ctx.textAlign = 'center';
-          const tw = ctx.measureText(tag).width;
-          ctx.fillStyle = 'rgba(15, 23, 42, 0.84)';
-          ctx.fillRect(lastSp.sx - tw / 2 - 4, lastSp.sy - 19, tw + 8, 14);
-          ctx.fillStyle = strokeColor;
-          ctx.fillText(tag, lastSp.sx, lastSp.sy - 8);
+          pendingLabels.push({
+            ax: lastSp.sx,
+            ay: lastSp.sy,
+            tag: `R${item.round}${item.econLabel ? '·' + item.econLabel : ''}`,
+            color: strokeColor,
+          });
         }
       }
       ctx.restore();
     });
+
+    // 2. Anti-overlap round badge placement for solo player mode
+    if (pendingLabels.length) {
+      ctx.save();
+      ctx.font = 'bold 10px sans-serif';
+      ctx.textAlign = 'center';
+      const placed = [];
+      const offsets = [
+        [0, -16], [0, 18], [44, -14], [-44, -14], [44, 16], [-44, 16],
+        [0, -34], [0, 36], [62, 0], [-62, 0], [44, -32], [-44, -32],
+      ];
+      const overlaps = (r1, r2) => !(r1.x + r1.w + 3 < r2.x || r2.x + r2.w + 3 < r1.x || r1.y + r1.h + 3 < r2.y || r2.y + r2.h + 3 < r1.y);
+
+      for (const lbl of pendingLabels) {
+        const tw = ctx.measureText(lbl.tag).width;
+        const bw = tw + 8;
+        const bh = 15;
+        let chosen = null;
+        for (const [dx, dy] of offsets) {
+          const cx = lbl.ax + dx;
+          const cy = lbl.ay + dy;
+          const rect = { x: cx - bw / 2, y: cy - bh / 2, w: bw, h: bh, cx, cy };
+          if (!placed.some((p) => overlaps(rect, p))) {
+            chosen = rect;
+            break;
+          }
+        }
+        if (!chosen) {
+          const cx = lbl.ax;
+          const cy = lbl.ay - 16 - placed.length * 16;
+          chosen = { x: cx - bw / 2, y: cy - bh / 2, w: bw, h: bh, cx, cy };
+        }
+        placed.push(chosen);
+
+        // Draw subtle leader line if shifted away from anchor
+        if (Math.hypot(chosen.cx - lbl.ax, chosen.cy - lbl.ay) > 22) {
+          ctx.strokeStyle = 'rgba(226, 232, 240, 0.45)';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(lbl.ax, lbl.ay);
+          ctx.lineTo(chosen.cx, chosen.cy);
+          ctx.stroke();
+        }
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+        ctx.fillRect(chosen.x, chosen.y, chosen.w, chosen.h);
+        ctx.strokeStyle = lbl.color;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(chosen.x, chosen.y, chosen.w, chosen.h);
+        ctx.fillStyle = lbl.color;
+        ctx.fillText(lbl.tag, chosen.cx, chosen.cy + 3.5);
+      }
+      ctx.restore();
+    }
   }
 }
 

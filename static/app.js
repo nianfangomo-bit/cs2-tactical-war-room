@@ -30,6 +30,7 @@
     routePlayerId: 'ALL',   // 'ALL' or specific steamid
     routeMaxSec: 18,
     routePlaying: false,
+    routeShowNades: true,
     roundListFilter: 'pistol',
 
     // CS2 Sync state
@@ -697,7 +698,7 @@
     const paletteCT = ['#38bdf8', '#60a5fa', '#3b82f6', '#22d3ee', '#818cf8'];
 
     for (const entry of items) {
-      const { cvs, ctx, paths, timeEl } = entry;
+      const { cvs, ctx, paths, nades, timeEl } = entry;
       if (cvs.width !== size * dpr) {
         cvs.width = size * dpr;
         cvs.height = size * dpr;
@@ -707,6 +708,39 @@
       ctx.fillRect(0, 0, size, size);
       if (mapImg && mapImg.complete && mapImg.naturalWidth > 0) {
         ctx.drawImage(mapImg, 0, 0, size, size);
+      }
+
+      // Draw round utilities (smoke/molotov/he/flash) inside each grid cell
+      if (state.routeShowNades && nades && nades.length) {
+        for (const g of nades) {
+          const detSec = g.sec !== undefined ? g.sec : 0;
+          if (maxSec < detSec) continue;
+          const sx = ((g.x - cfg.pos_x) / cfg.scale / 1024) * size;
+          const sy = ((cfg.pos_y - g.y) / cfg.scale / 1024) * size;
+          ctx.save();
+          if (g.kind === 'smoke') {
+            ctx.fillStyle = 'rgba(226, 232, 240, 0.42)';
+            ctx.strokeStyle = 'rgba(248, 250, 252, 0.85)';
+            ctx.lineWidth = 1.2;
+            ctx.beginPath(); ctx.arc(sx, sy, 8.5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+          } else if (g.kind === 'molotov') {
+            ctx.fillStyle = 'rgba(239, 68, 68, 0.48)';
+            ctx.strokeStyle = 'rgba(251, 146, 60, 0.95)';
+            ctx.lineWidth = 1.3;
+            ctx.beginPath(); ctx.arc(sx, sy, 8, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+          } else if (g.kind === 'he') {
+            ctx.fillStyle = 'rgba(244, 63, 94, 0.38)';
+            ctx.strokeStyle = 'rgba(244, 63, 94, 0.92)';
+            ctx.lineWidth = 1.3;
+            ctx.beginPath(); ctx.arc(sx, sy, 6.5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+          } else if (g.kind === 'flash') {
+            ctx.fillStyle = 'rgba(254, 249, 195, 0.55)';
+            ctx.strokeStyle = 'rgba(250, 204, 21, 0.95)';
+            ctx.lineWidth = 1.2;
+            ctx.beginPath(); ctx.arc(sx, sy, 5.5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+          }
+          ctx.restore();
+        }
       }
 
       let tIdx = 0;
@@ -826,7 +860,13 @@
           paths.push({ steamid: sid, name: meta.name, team: meta.team, points: pts });
         }
         if (!paths.length) continue;
-        cards.push({ demo: d, round: r, paths });
+        const roundNades = (r.grenades || []).filter((g) => {
+          const gTeam = g.team || (pBySid[g.steamid] ? pBySid[g.steamid].team : '');
+          if (soloSid && g.steamid !== soloSid) return false;
+          if (state.routeTeam !== 'ALL' && gTeam && gTeam !== state.routeTeam) return false;
+          return true;
+        });
+        cards.push({ demo: d, round: r, paths, nades: roundNades });
       }
     }
 
@@ -873,6 +913,7 @@
         cvs,
         ctx: cvs.getContext('2d'),
         paths: c.paths,
+        nades: c.nades || [],
         timeEl: cardEl.querySelector('.grid-time-lbl'),
       });
     }
@@ -883,11 +924,12 @@
   }
 
   // ---------- Route Overlay Aggregation ----------
-  function collectOverlayPaths() {
+  function collectOverlayData() {
     const active = getActiveDemo();
-    if (!active) return [];
+    if (!active) return { paths: [], nades: [] };
     const targetMap = active.map_name;
     const paths = [];
+    const nades = [];
     const soloSid = state.routePlayerId !== 'ALL' ? state.routePlayerId : null;
 
     for (const d of state.demos) {
@@ -922,9 +964,26 @@
             points: pts,
           });
         }
+
+        // Collect matching utilities for the same rounds/team/player
+        for (const g of r.grenades || []) {
+          const gTeam = g.team || (pBySid[g.steamid] ? pBySid[g.steamid].team : '');
+          if (soloSid && g.steamid !== soloSid) continue;
+          if (state.routeTeam !== 'ALL' && gTeam && gTeam !== state.routeTeam) continue;
+
+          const teamEcon = ec[gTeam] || { type: r.is_pistol ? 'pistol' : 'unknown' };
+          if (state.routeScope !== 'all') {
+            if (state.routeScope === 'pistol' && !r.is_pistol) continue;
+            if (state.routeScope !== 'pistol' && teamEcon.type !== state.routeScope) continue;
+          }
+          const gSec = g.sec !== undefined ? g.sec : Math.max(0, (g.tick - r.freeze_end_tick) / TICK_RATE);
+          if (gSec <= 28) {
+            nades.push({ ...g, sec: gSec, team: gTeam, round: r.round });
+          }
+        }
       }
     }
-    return paths;
+    return { paths, nades };
   }
 
   // ---------- Animation Loop ----------
@@ -978,12 +1037,15 @@
       }
       if (state.viewMode === 'routes') {
         const soloPlayer = state.routePlayerId !== 'ALL';
+        const overlay = collectOverlayData();
         radar.renderRouteOverlay({
           mapName: demo.map_name,
-          paths: collectOverlayPaths(),
+          paths: overlay.paths,
+          nades: overlay.nades,
           maxSec: state.routeMaxSec,
           focusSteamId: state.focusSteamId,
           soloPlayer,
+          showNades: state.routeShowNades,
         });
       }
     }
@@ -1087,6 +1149,10 @@
       renderPlayersPanel();
       updateHud();
       onRouteFilterChange();
+    });
+    $('optRouteNades').addEventListener('change', (e) => {
+      state.routeShowNades = e.target.checked;
+      if (state.viewMode === 'grid') drawGridFrames(state.routeMaxSec);
     });
     $('btnRoutePlay').addEventListener('click', () => {
       if (!state.routePlaying && state.routeMaxSec >= 24.5) {

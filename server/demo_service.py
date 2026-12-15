@@ -154,7 +154,7 @@ def parse_demo_file(demo_path: str, cache_dir: str, force: bool = False) -> Dict
         raise FileNotFoundError(f"Demo file not found: {demo_path}")
 
     stat = path_obj.stat()
-    cache_key_raw = f"{path_obj.resolve()}|{stat.st_size}|{int(stat.st_mtime)}|v4"
+    cache_key_raw = f"{path_obj.resolve()}|{stat.st_size}|{int(stat.st_mtime)}|v5"
     demo_id = hashlib.md5(cache_key_raw.encode("utf-8")).hexdigest()[:12]
     cache_file = Path(cache_dir) / f"{demo_id}.json"
 
@@ -201,8 +201,9 @@ def parse_demo_file(demo_path: str, cache_dir: str, force: bool = False) -> Dict
     bomb_defused_df = _parse_event_safe(parser, "bomb_defused", player=["X", "Y", "Z"])
     bomb_exploded_df = _parse_event_safe(parser, "bomb_exploded")
 
-    # Grenade detonation events
+    # Grenade detonation & expiry events
     smoke_df = _parse_event_safe(parser, "smokegrenade_detonate")
+    smoke_exp_df = _parse_event_safe(parser, "smokegrenade_expired")
     flash_df = _parse_event_safe(parser, "flashbang_detonate")
     he_df = _parse_event_safe(parser, "hegrenade_detonate")
     inferno_start_df = _parse_event_safe(parser, "inferno_startburn")
@@ -282,18 +283,43 @@ def parse_demo_file(demo_path: str, cache_dir: str, force: bool = False) -> Dict
                 "vy": _safe_float(row.get("user_Y")),
             })
 
-    # Pre-process grenade detonations
+    # Pre-process grenade detonations (handle entityid reuse across rounds properly!)
     all_nades: List[Dict[str, Any]] = []
 
-    def _collect_nades(df: pd.DataFrame, kind: str, duration_ticks: int):
+    def _build_expire_index(exp_df: pd.DataFrame) -> Dict[int, List[int]]:
+        idx: Dict[int, List[int]] = {}
+        if not exp_df.empty and "entityid" in exp_df.columns and "tick" in exp_df.columns:
+            for _, row in exp_df.sort_values("tick").iterrows():
+                eid = _safe_int(row.get("entityid"), -1)
+                tk = _safe_int(row.get("tick"), 0)
+                if eid >= 0 and tk > 0:
+                    idx.setdefault(eid, []).append(tk)
+        return idx
+
+    def _find_next_expire(exp_idx: Dict[int, List[int]], eid: int, start_t: int, min_dur: int, max_dur: int, default_dur: int) -> int:
+        for tk in exp_idx.get(eid, []):
+            dt = tk - start_t
+            if min_dur <= dt <= max_dur:
+                return tk
+        return start_t + default_dur
+
+    smoke_exp_idx = _build_expire_index(smoke_exp_df)
+    inferno_exp_idx = _build_expire_index(inferno_end_df)
+
+    def _collect_nades(df: pd.DataFrame, kind: str, default_dur: int, exp_idx: Optional[Dict[int, List[int]]] = None, max_dur: int = 0):
         if df.empty:
             return
-        for _, row in df.iterrows():
+        for _, row in df.sort_values("tick").iterrows():
             t = _safe_int(row.get("tick"), 0)
+            eid = _safe_int(row.get("entityid"), -1)
+            if exp_idx is not None and eid >= 0:
+                end_t = _find_next_expire(exp_idx, eid, t, TICK_RATE, max_dur or default_dur + TICK_RATE * 5, default_dur)
+            else:
+                end_t = t + default_dur
             all_nades.append({
                 "kind": kind,
                 "tick": t,
-                "end_tick": t + duration_ticks,
+                "end_tick": max(t + TICK_RATE, end_t),
                 "x": _safe_float(row.get("x")),
                 "y": _safe_float(row.get("y")),
                 "z": _safe_float(row.get("z")),
@@ -301,30 +327,10 @@ def parse_demo_file(demo_path: str, cache_dir: str, force: bool = False) -> Dict
                 "steamid": _safe_str(row.get("user_steamid")),
             })
 
-    _collect_nades(smoke_df, "smoke", TICK_RATE * 18)
-    _collect_nades(flash_df, "flash", int(TICK_RATE * 1.4))
-    _collect_nades(he_df, "he", int(TICK_RATE * 1.2))
-
-    # Match inferno start/expire
-    inferno_ends: Dict[int, int] = {}
-    if not inferno_end_df.empty and "entityid" in inferno_end_df.columns:
-        for _, row in inferno_end_df.iterrows():
-            inferno_ends[_safe_int(row.get("entityid"))] = _safe_int(row.get("tick"))
-    if not inferno_start_df.empty:
-        for _, row in inferno_start_df.iterrows():
-            t = _safe_int(row.get("tick"), 0)
-            eid = _safe_int(row.get("entityid"), -1)
-            end_t = inferno_ends.get(eid, t + TICK_RATE * 7)
-            all_nades.append({
-                "kind": "molotov",
-                "tick": t,
-                "end_tick": max(t + TICK_RATE * 2, end_t),
-                "x": _safe_float(row.get("x")),
-                "y": _safe_float(row.get("y")),
-                "z": _safe_float(row.get("z")),
-                "thrower": _safe_str(row.get("user_name")),
-                "steamid": _safe_str(row.get("user_steamid")),
-            })
+    _collect_nades(smoke_df, "smoke", TICK_RATE * 18, smoke_exp_idx, TICK_RATE * 23)
+    _collect_nades(flash_df, "flash", int(TICK_RATE * 2.5))
+    _collect_nades(he_df, "he", int(TICK_RATE * 2.5))
+    _collect_nades(inferno_start_df, "molotov", TICK_RATE * 7, inferno_exp_idx, TICK_RATE * 10)
 
     # Pre-process grenade throw lineups
     all_lineups: List[Dict[str, Any]] = []
@@ -449,7 +455,17 @@ def parse_demo_file(demo_path: str, cache_dir: str, force: bool = False) -> Dict
                 k_copy["sec"] = round((k["tick"] - r_freeze) / TICK_RATE, 1)
                 r_kills.append(k_copy)
 
-        r_nades = [n for n in all_nades if r_start <= n["tick"] <= r_tail]
+        # Enrich round grenades with team & round-relative seconds
+        team_by_sid = {p["steamid"]: p["team"] for p in round_players_list}
+        r_nades = []
+        for n in all_nades:
+            if r_start <= n["tick"] <= r_tail:
+                nc = dict(n)
+                nc["team"] = team_by_sid.get(nc["steamid"], "")
+                nc["sec"] = round(max(0.0, (nc["tick"] - r_freeze) / TICK_RATE), 2)
+                nc["end_sec"] = round(max(nc["sec"] + 1.0, (nc["end_tick"] - r_freeze) / TICK_RATE), 2)
+                r_nades.append(nc)
+
         r_bomb = [b for b in bomb_events if r_start <= b["tick"] <= r_tail]
 
         # Match throw lineups with detonation points in this round
@@ -460,14 +476,14 @@ def parse_demo_file(demo_path: str, cache_dir: str, force: bool = False) -> Dict
                 continue
             item = dict(lu)
             item["sec"] = round(max(0.0, (lu["tick"] - r_freeze) / TICK_RATE), 1)
-            # Find matching detonation by same steamid + kind within 0.3s ~ 6s after throw
+            # Find matching detonation by same steamid + kind within 0.15s ~ 8s after throw
             det_match = None
             for ni, nd in enumerate(r_nades):
                 if ni in used_nade_idx:
                     continue
                 if nd["kind"] == lu["kind"] and nd["steamid"] == lu["steamid"]:
                     dt_ticks = nd["tick"] - lu["tick"]
-                    if 10 <= dt_ticks <= TICK_RATE * 7:
+                    if 8 <= dt_ticks <= TICK_RATE * 8:
                         det_match = (ni, nd)
                         break
             if det_match is not None:
@@ -477,6 +493,9 @@ def parse_demo_file(demo_path: str, cache_dir: str, force: bool = False) -> Dict
                 item["det_x"] = nd["x"]
                 item["det_y"] = nd["y"]
                 item["det_z"] = nd["z"]
+                nd["throw_sec"] = item["sec"]
+                nd["throw_x"] = item["x"]
+                nd["throw_y"] = item["y"]
             r_lineups.append(item)
 
         # Compute team economy at freeze_end (or closest tick >= freeze_end)
