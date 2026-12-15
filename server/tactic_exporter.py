@@ -142,6 +142,19 @@ def generate_practice_cfg(
     }
 
 
+def find_cjk_fontfile() -> str:
+    for p in (
+        r"C:\Windows\Fonts\msyhbd.ttc",
+        r"C:\Windows\Fonts\msyh.ttc",
+        r"C:\Windows\Fonts\simhei.ttf",
+        r"C:\Windows\Fonts\arial.ttf",
+    ):
+        if Path(p).exists():
+            # Escape drive colon for FFmpeg drawtext filter syntax
+            return p.replace("\\", "/").replace(":", r"\:")
+    return ""
+
+
 def pick_video_encoder(ffmpeg: str) -> List[str]:
     """Probe and select the first H.264 encoder that actually works on this machine."""
     candidates = [
@@ -295,11 +308,14 @@ class FFmpegBatchRecorder:
                 time.sleep(0.9)
                 self.bridge.send_command("demo_resume", force=True)
 
-                # 2. Record window (fallback to desktop if title capture fails)
-                banner_text = clip.get("banner", f"#{idx} {player_name}").replace(":", " ").replace("'", "")
+                # 2. Record window (ensure even dimensions + explicit CJK font for fast, crisp Chinese subtitles)
+                banner_text = clip.get("banner", f"#{idx} {player_name}").replace(":", " ").replace("'", "").replace("%", "")
+                font_opt = find_cjk_fontfile()
+                font_part = f"fontfile='{font_opt}':" if font_opt else ""
                 vf = (
+                    f"scale=trunc(iw/2)*2:trunc(ih/2)*2,"
                     f"drawbox=x=0:y=0:w=iw:h=52:color=black@0.65:t=fill,"
-                    f"drawtext=text='{banner_text}':fontcolor=white:fontsize=24:x=20:y=14"
+                    f"drawtext={font_part}text='{banner_text}':fontcolor=white:fontsize=24:x=20:y=14"
                 )
                 record_dur = max(2.0, duration_sec / max(0.25, timescale))
                 input_target = f"title={window_title}" if window_title else "desktop"
