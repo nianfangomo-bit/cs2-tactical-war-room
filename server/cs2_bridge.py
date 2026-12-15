@@ -397,7 +397,7 @@ class CS2SyncBridge:
             cmd = [
                 steam_exe, "-applaunch", "730",
                 "-netconport", str(self.netcon_port),
-                "-windowed", "-w", "1280", "-h", "720",
+                "-windowed", "-noborder", "-w", "1920", "-h", "1080",
                 "-novid", "-insecure",
             ]
             subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -406,7 +406,7 @@ class CS2SyncBridge:
             cmd = [
                 cs2_exe, "-steam",
                 "-netconport", str(self.netcon_port),
-                "-windowed", "-w", "1280", "-h", "720",
+                "-windowed", "-noborder", "-w", "1920", "-h", "1080",
                 "-novid", "-insecure",
             ]
             subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

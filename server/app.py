@@ -252,7 +252,7 @@ class ScoutHandler(BaseHTTPRequestHandler):
                     demo_id=str(body.get("demo_id", "")),
                     demo_filepath=str(body.get("demo_filepath", "")),
                     window_title=str(body.get("window_title", "Counter-Strike 2")),
-                    fps=int(body.get("fps", 24)),
+                    fps=int(body.get("fps", 60)),
                     timescale=float(body.get("timescale", 1.0)),
                 )
                 self._send_json(res, status=200 if res.get("ok") else 400)

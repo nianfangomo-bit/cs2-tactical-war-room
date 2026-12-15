@@ -156,12 +156,12 @@ def find_cjk_fontfile() -> str:
 
 
 def pick_video_encoder(ffmpeg: str) -> List[str]:
-    """Probe and select the first H.264 encoder that actually works on this machine."""
+    """Probe and select the best high-bitrate crisp H.264 encoder available on this machine."""
     candidates = [
-        ["-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p"],
-        ["-c:v", "h264_mf", "-b:v", "4000k", "-pix_fmt", "nv12"],
-        ["-c:v", "h264_nvenc", "-preset", "fast", "-pix_fmt", "yuv420p"],
-        ["-c:v", "mpeg4", "-q:v", "4"],
+        ["-c:v", "libx264", "-crf", "16", "-preset", "fast", "-pix_fmt", "yuv420p"],
+        ["-c:v", "h264_mf", "-b:v", "18000k", "-maxrate", "24000k", "-bufsize", "36000k", "-pix_fmt", "nv12"],
+        ["-c:v", "h264_nvenc", "-preset", "fast", "-b:v", "18000k", "-pix_fmt", "yuv420p"],
+        ["-c:v", "mpeg4", "-q:v", "2"],
     ]
     for cand in candidates:
         try:
@@ -228,7 +228,7 @@ class FFmpegBatchRecorder:
         demo_id: str = "",
         demo_filepath: str = "",
         window_title: str = "Counter-Strike 2",
-        fps: int = 24,
+        fps: int = 60,
         timescale: float = 1.0,
     ) -> Dict[str, Any]:
         ffmpeg = find_ffmpeg_binary()
@@ -326,10 +326,11 @@ class FFmpegBatchRecorder:
                 span = max(max(xs) - min(xs), max(ys) - min(ys)) * 1.18
                 map_cfg = {"pos_x": (min(xs) + max(xs)) / 2 - span / 2, "pos_y": (min(ys) + max(ys)) / 2 + span / 2, "scale": span / 1024}
 
-            W, H = 960, 720
-            RSIZE = 620
+            W, H = 1440, 1080
+            RSIZE = 940
             RX0 = (W - RSIZE) // 2
-            RY0 = 64
+            RY0 = 86
+            fps = min(30, fps)
             radar_png = self.static_dir / "maps" / f"{map_name}.png"
             radar_img = Image.open(radar_png).convert("RGBA").resize((RSIZE, RSIZE), Image.Resampling.LANCZOS) if radar_png.exists() else None
 
@@ -625,8 +626,8 @@ class FFmpegBatchRecorder:
                 banner_text = banner_text.replace(":", " ").replace("'", "").replace("%", "")
                 vf = (
                     f"scale=trunc(iw/2)*2:trunc(ih/2)*2,"
-                    f"drawbox=x=0:y=0:w=iw:h=52:color=black@0.65:t=fill,"
-                    f"drawtext={font_part}text='{banner_text}':fontcolor=white:fontsize=24:x=20:y=14"
+                    f"drawbox=x=0:y=0:w=iw:h=58:color=black@0.68:t=fill,"
+                    f"drawtext={font_part}text='{banner_text}':fontcolor=white:fontsize=28:x=24:y=15"
                 )
                 record_dur = max(2.0, duration_sec / max(0.25, timescale))
                 input_target = f"title={window_title}" if window_title else "desktop"
