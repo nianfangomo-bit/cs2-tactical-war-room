@@ -230,39 +230,61 @@ class CS2SyncBridge:
 
     def switch_to_first_person(self, steamid: str = "", player_name: str = "", force: bool = True, retries: int = 3) -> Dict[str, Any]:
         """
-        Reliably lock CS2 camera onto target player's first-person POV:
-          1. Disable autodirector and close overview map
-          2. Target player by GSI observer_slot (immune to Chinese/Unicode names) or name fallback
-          3. Enforce spec_mode 1 (first-person) after a short settle delay
-          4. Verify via GSI observed_steamid and retry if needed
+        Cleanly lock CS2 camera onto target player's first-person POV without erratic jumping:
+          1. Pause demo first (caller may resume after lock) so camera doesn't drift during switch
+          2. Turn off autodirector & overview map
+          3. Try direct GSI observer_slot once, then check GSI observed_steamid
+          4. If GSI is alive and target doesn't match yet, step cleanly with `spec_next` (up to 10 steps)
+             stopping immediately once GSI confirms observed_steamid == target steamid!
+          5. Only send `spec_mode 1` once after target is confirmed.
         """
-        last_res: Dict[str, Any] = {"ok": False}
-        for attempt in range(max(1, retries)):
-            target = self.resolve_spec_target(steamid, player_name)
-            cmds = ["spec_autodirector 0", "spec_overview_mode 0"]
-            if target:
-                cmds.append(f"spec_player {target}")
-            last_res = self.send_commands(cmds, force=force)
-            time.sleep(0.22)
-            # Enforce first-person camera mode (1 = first-person in CS2)
-            self.send_commands(["spec_mode 1"], force=force)
-            time.sleep(0.22)
-
-            # Check GSI feedback if available
+        def _is_matched() -> Optional[bool]:
             with self._lock:
                 gsi_alive = (time.time() - self._gsi_last_seen) < 10.0
-                obs_sid = self._gsi_state.get("observed_steamid", "")
-                obs_name = self._gsi_state.get("observed_name", "")
-            if not gsi_alive:
-                break
-            if (steamid and obs_sid == str(steamid)) or (player_name and obs_name == player_name):
-                break
-            # Fallback: try direct player name if slot didn't match, or wait slightly
-            if attempt == 1 and player_name:
-                safe_name = player_name.replace('"', "").strip()
-                if safe_name:
-                    self.send_commands([f'spec_player "{safe_name}"', "spec_mode 1"], force=force)
-                    time.sleep(0.25)
+                if not gsi_alive:
+                    return None
+                obs_sid = str(self._gsi_state.get("observed_steamid", ""))
+                obs_name = str(self._gsi_state.get("observed_name", ""))
+            if steamid and obs_sid == str(steamid):
+                return True
+            if player_name and obs_name == player_name:
+                return True
+            return False
+
+        # Step 1: Disable autodirector & close overview map
+        self.send_commands(["spec_autodirector 0", "spec_overview_mode 0"], force=force)
+        time.sleep(0.12)
+
+        # Already watching the exact target?
+        matched = _is_matched()
+        if matched is True:
+            return {"ok": True, "matched": True}
+
+        # Step 2: Single clean attempt with GSI slot (or quoted name if ASCII)
+        target = self.resolve_spec_target(steamid, player_name)
+        last_res: Dict[str, Any] = {"ok": False}
+        if target:
+            last_res = self.send_commands([f"spec_player {target}"], force=force)
+            time.sleep(0.32)
+
+        matched = _is_matched()
+        if matched is None:
+            # No GSI feedback available: enforce first-person once and return
+            self.send_command("spec_mode 1", force=force)
+            return last_res
+
+        if matched is True:
+            self.send_command("spec_mode 1", force=force)
+            return {"ok": True, "matched": True}
+
+        # Step 3: GSI is live but slot didn't hit target -> step deterministically with spec_next (immune to Unicode names & slot offsets)
+        for _ in range(11):
+            self.send_command("spec_next", force=force)
+            time.sleep(0.22)
+            if _is_matched() is True:
+                self.send_command("spec_mode 1", force=force)
+                return {"ok": True, "matched": True, "via": "spec_next"}
+
         return last_res
 
     def goto_tick_and_spec(

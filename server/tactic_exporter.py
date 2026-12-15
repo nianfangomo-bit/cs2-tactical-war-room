@@ -313,7 +313,8 @@ class FFmpegBatchRecorder:
             if not cache_file.exists():
                 raise RuntimeError("未找到该 Demo 的本地缓存，请重新载入 Demo 后再录制")
             demo = json.loads(cache_file.read_text(encoding="utf-8"))
-            r_obj = next((r for r in demo.get("rounds", []) if r["round"] == round_num), None)
+            rounds_by_num = {r["round"]: r for r in demo.get("rounds", [])}
+            r_obj = rounds_by_num.get(round_num)
             if not r_obj:
                 raise RuntimeError(f"未找到第 R{round_num} 回合数据")
 
@@ -359,6 +360,12 @@ class FFmpegBatchRecorder:
                     self._status["current"] = idx
                     self._status["current_label"] = f"正在渲染 2D 片段: {clip.get('label', f'#{idx}')}"
 
+                clip_round_num = int(clip.get("round_num", round_num))
+                cur_r = rounds_by_num.get(clip_round_num, r_obj)
+                frames = cur_r["frames"]
+                p_meta = {p["slot"]: p for p in cur_r["players"]}
+                sid_by_name = {p["name"]: p["steamid"] for p in cur_r["players"]}
+
                 start_tick = int(clip["start_tick"])
                 dur_game_sec = float(clip.get("duration_sec", 5.0))
                 out_dur_sec = max(2.0, dur_game_sec / max(0.25, timescale))
@@ -384,7 +391,7 @@ class FFmpegBatchRecorder:
 
                 for fi in range(total_f):
                     cur_tick = start_tick + (fi / fps) * 64.0 * timescale
-                    cur_sec = max(0.0, (cur_tick - r_obj["freeze_end_tick"]) / 64.0)
+                    cur_sec = max(0.0, (cur_tick - cur_r["freeze_end_tick"]) / 64.0)
                     lo, hi = 0, len(frames) - 1
                     while lo < hi:
                         mid = (lo + hi + 1) >> 1
@@ -427,7 +434,7 @@ class FFmpegBatchRecorder:
                         draw.line(pts, fill=col, width=3 if is_f else 2)
 
                     # In-flight lineups
-                    for lu in r_obj.get("lineups", []):
+                    for lu in cur_r.get("lineups", []):
                         det_t = lu.get("det_tick", lu["tick"] + 115)
                         if lu["tick"] <= cur_tick < det_t and "det_x" in lu:
                             p0 = w2s(lu["x"], lu["y"])
@@ -439,7 +446,7 @@ class FFmpegBatchRecorder:
                             draw.ellipse([cx - 4, cy - 4, cx + 4, cy + 4], fill=(254, 240, 138, 255))
 
                     # Active grenades
-                    for g in r_obj.get("grenades", []):
+                    for g in cur_r.get("grenades", []):
                         end_t = max(g["end_tick"], g["tick"] + 165) if g["kind"] in ("flash", "he") else g["end_tick"]
                         if g["tick"] <= cur_tick <= end_t:
                             gx, gy = w2s(g["x"], g["y"])
@@ -453,7 +460,7 @@ class FFmpegBatchRecorder:
                                 draw.ellipse([gx - 16, gy - 16, gx + 16, gy + 16], fill=(254, 249, 195, 190), outline=(250, 204, 21, 240), width=2)
 
                     # Kill lines
-                    for k in r_obj.get("kills", []):
+                    for k in cur_r.get("kills", []):
                         if k["tick"] <= cur_tick <= k["tick"] + 160:
                             draw.line([w2s(k["ax"], k["ay"]), w2s(k["vx"], k["vy"])], fill=(244, 63, 94, 230), width=3)
 
@@ -594,8 +601,8 @@ class FFmpegBatchRecorder:
                 safe_slug = "".join(c if c.isalnum() or c in ("_", "-") else "_" for c in clip.get("slug", f"clip_{idx}"))
                 out_file = out_dir / f"{idx:02d}_{safe_slug}.mp4"
 
-                # Step A: Seek slightly before start_tick so after settle + POV lock we are right at start_tick!
-                lead_ticks = int(64 * 1.4 * timescale)
+                # Step A: Seek slightly before start_tick, settle 1.3s, pause cleanly to lock POV without jumpiness
+                lead_ticks = int(64 * 1.3 * timescale)
                 seek_tick = max(0, start_tick - lead_ticks)
                 self.bridge.send_commands(
                     [
@@ -605,15 +612,19 @@ class FFmpegBatchRecorder:
                     ],
                     force=True,
                 )
-                # Step B: Wait for CS2 async seek to finish, THEN lock exact player first-person POV via GSI slot!
-                time.sleep(1.4)
+                time.sleep(1.3)
+                # Pause cleanly while switching POV so we don't miss the throw or look jumpy
+                self.bridge.send_command("demo_pause", force=True)
+                time.sleep(0.15)
                 self.bridge.switch_to_first_person(
                     steamid=player_steamid,
                     player_name=player_name,
                     force=True,
-                    retries=3,
                 )
+                # Re-seek cleanly back to start_tick? No, staying paused at start_tick+1.3s or leading by 1.3s:
+                # Resume playback and immediately start FFmpeg capture!
                 self.bridge.send_command("demo_resume", force=True)
+                time.sleep(0.15)
 
                 banner_text = clip.get("banner", f"#{idx} {player_name}").replace(":", " ").replace("'", "").replace("%", "")
                 vf = (

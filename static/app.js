@@ -1452,19 +1452,77 @@
       });
     });
 
+    // Physics-based duplicate grenade clustering:
+    // Same grenade kind + throw stand distance <= 64u + landing distance <= 140u (or aim angle within 12 deg)
+    const deduplicateLineups = (items) => {
+      const clusters = [];
+      const angleDiff = (a, b) => Math.abs(((((a - b) % 360) + 540) % 360) - 180);
+
+      for (const lu of items) {
+        let matched = null;
+        for (const cl of clusters) {
+          const rep = cl.rep;
+          if (rep.kind !== lu.kind) continue;
+          const standDist = Math.hypot((rep.x || 0) - (lu.x || 0), (rep.y || 0) - (lu.y || 0), (rep.z || 0) - (lu.z || 0));
+          if (standDist > 64) continue;
+
+          const bothHaveDet = rep.det_x !== undefined && lu.det_x !== undefined;
+          if (bothHaveDet) {
+            const detDist = Math.hypot(rep.det_x - lu.det_x, rep.det_y - lu.det_y);
+            if (detDist <= 140) {
+              matched = cl;
+              break;
+            }
+          } else if (angleDiff(rep.yaw || 0, lu.yaw || 0) <= 12 && Math.abs((rep.pitch || 0) - (lu.pitch || 0)) <= 10) {
+            matched = cl;
+            break;
+          }
+        }
+
+        if (matched) {
+          matched.count += 1;
+          if (lu._round && !matched.rounds.includes(lu._round)) matched.rounds.push(lu._round);
+        } else {
+          clusters.push({
+            rep: lu,
+            count: 1,
+            rounds: lu._round ? [lu._round] : [],
+          });
+        }
+      }
+      // Sort repeated signature utilities first
+      clusters.sort((a, b) => b.count - a.count || (a.rep._round || 0) - (b.rep._round || 0) || a.rep.sec - b.rep.sec);
+      return clusters.map((cl) => ({
+        ...cl.rep,
+        _dupCount: cl.count,
+        _dupRounds: cl.rounds,
+      }));
+    };
+
     // In-Game Practice CFG Modal
     const refreshPracticeCfg = async (writeToCs2 = false) => {
       const demo = getActiveDemo();
       const r = getActiveRound();
       if (!demo || !r) return;
       $('cfgStatusMsg').textContent = writeToCs2 ? '正在写入教学脚本...' : '';
+      const cfgScope = $('cfgScopeSelect') ? $('cfgScopeSelect').value : 'round';
+      let srcLineups = [];
+      if (cfgScope === 'match_dedup') {
+        const all = [];
+        for (const rd of demo.rounds || []) {
+          for (const lu of rd.lineups || []) all.push({ ...lu, _round: rd.round });
+        }
+        srcLineups = deduplicateLineups(all);
+      } else {
+        srcLineups = r.lineups || [];
+      }
       const res = await fetch('/api/tactics/practice-cfg', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           map_name: demo.map_name,
           round_num: r.round,
-          lineups: r.lineups || [],
+          lineups: srcLineups,
           team_filter: $('cfgTeamSelect').value,
           write_to_cs2: writeToCs2,
         }),
@@ -1475,7 +1533,7 @@
         if (writeToCs2 && data.written_path) {
           $('cfgStatusMsg').textContent = `已写入 (${data.count} 颗道具): ${data.written_path}`;
         } else {
-          $('cfgStatusMsg').textContent = `已生成 ${data.count} 颗道具的交互教学脚本`;
+          $('cfgStatusMsg').textContent = `已生成 ${data.count} 颗道具教学脚本${cfgScope === 'match_dedup' ? '（整场已自动去重）' : ''}`;
         }
       } else {
         $('cfgStatusMsg').textContent = data.error || '生成失败';
@@ -1488,6 +1546,7 @@
     });
     $('btnCloseCfgModal').addEventListener('click', () => $('cfgModal').classList.add('hidden'));
     $('cfgTeamSelect').addEventListener('change', () => refreshPracticeCfg(false));
+    $('cfgScopeSelect').addEventListener('change', () => refreshPracticeCfg(false));
     $('btnWritePracticeCfg').addEventListener('click', () => refreshPracticeCfg(true));
     $('btnCopyPracticeCfg').addEventListener('click', () => {
       navigator.clipboard?.writeText($('cfgPreviewBox').textContent);
@@ -1524,23 +1583,43 @@
       const startSec = Math.max(0, Number($('recStartSec').value || 0));
       const endSec = Math.max(startSec + 1, Number($('recEndSec').value || 60));
 
-      if (scope === 'utils') {
-        return (r.lineups || [])
-          .filter((lu) => {
-            if (playerSid !== 'ALL' && lu.steamid !== playerSid) return false;
-            return lu.sec >= startSec && lu.sec <= endSec;
-          })
-          .map((lu, i) => ({
+      if (scope === 'utils' || scope === 'match_utils') {
+        const useDedup = $('chkRecDedup') && $('chkRecDedup').checked;
+        let rawList = [];
+        if (scope === 'match_utils') {
+          for (const rd of demo.rounds || []) {
+            for (const lu of rd.lineups || []) {
+              if (playerSid !== 'ALL' && lu.steamid !== playerSid) continue;
+              if (lu.sec < startSec || lu.sec > endSec) continue;
+              rawList.push({ ...lu, _round: rd.round, _roundStartTick: rd.start_tick });
+            }
+          }
+        } else {
+          for (const lu of r.lineups || []) {
+            if (playerSid !== 'ALL' && lu.steamid !== playerSid) continue;
+            if (lu.sec < startSec || lu.sec > endSec) continue;
+            rawList.push({ ...lu, _round: r.round, _roundStartTick: r.start_tick });
+          }
+        }
+        const finalList = useDedup ? deduplicateLineups(rawList) : rawList;
+        return finalList.map((lu, i) => {
+          const dupTag = lu._dupCount && lu._dupCount > 1
+            ? ` · 重复×${lu._dupCount} (R${lu._dupRounds.slice(0, 4).join('/R')})`
+            : '';
+          const rNum = lu._round || r.round;
+          return {
             checked: true,
-            start_tick: Math.max(r.start_tick, lu.tick - Math.round(TICK_RATE * 2.5)),
+            round_num: rNum,
+            start_tick: Math.max(lu._roundStartTick || r.start_tick, lu.tick - Math.round(TICK_RATE * 2.5)),
             duration_sec: 5.0,
             player_name: lu.thrower,
             player_steamid: lu.steamid || '',
-            slug: `${lu.team}_${lu.kind}_${i + 1}`,
-            timeText: `${lu.sec}s`,
-            label: `${lu.thrower} · ${lu.kind_cn} [${lu.style}]`,
-            banner: `#${i + 1} ${lu.thrower} | ${lu.kind_cn} (${lu.style}) | R${r.round} ${lu.sec}s`,
-          }));
+            slug: `R${rNum}_${lu.team}_${lu.kind}_${i + 1}`,
+            timeText: `R${rNum} ${lu.sec}s`,
+            label: `${lu.thrower} · ${lu.kind_cn} [${lu.style}]${dupTag}`,
+            banner: `#${i + 1} ${lu.thrower} | ${lu.kind_cn} (${lu.style}) | R${rNum} ${lu.sec}s`,
+          };
+        });
       }
 
       if (scope === 'kills') {
@@ -1658,7 +1737,7 @@
       pollRecordStatus();
     });
     $('btnCloseRecordModal').addEventListener('click', () => $('recordModal').classList.add('hidden'));
-    ['recScopeSelect', 'recPlayerSelect', 'recStartSec', 'recEndSec'].forEach((id) => {
+    ['recScopeSelect', 'recPlayerSelect', 'recStartSec', 'recEndSec', 'chkRecDedup'].forEach((id) => {
       $(id).addEventListener('change', renderRecClipList);
       $(id).addEventListener('input', renderRecClipList);
     });

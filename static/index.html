@@ -316,6 +316,11 @@
       </div>
       <div class="modal-body">
         <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <span>范围：</span>
+          <select id="cfgScopeSelect" class="select-sm">
+            <option value="round">当前回合</option>
+            <option value="match_dedup">整场去重招牌道具</option>
+          </select>
           <span>阵营：</span>
           <select id="cfgTeamSelect" class="select-sm">
             <option value="ALL">双方全部</option>
@@ -355,10 +360,16 @@
             <div class="rec-filter-row">
               <span>内容</span>
               <select id="recScopeSelect" class="select-sm" style="flex:1;">
-                <option value="utils">回合道具</option>
+                <option value="utils">当前回合道具</option>
+                <option value="match_utils">整场道具（可合并重复）</option>
                 <option value="kills">交火切片</option>
                 <option value="custom_pov">自定义时间段 POV</option>
               </select>
+            </div>
+            <div class="rec-filter-row">
+              <label class="opt-check" title="按出手站位(≤64单位) + 爆点落点(≤140单位)自动合并同款重复道具">
+                <input type="checkbox" id="chkRecDedup" checked /> 自动合并重复道具
+              </label>
             </div>
             <div class="rec-filter-row">
               <span>角色</span>
@@ -408,7 +419,7 @@
     </div>
   </div>
 
-  <script src="/radar.js?v=8"></script>
-  <script src="/app.js?v=8"></script>
+  <script src="/radar.js?v=9"></script>
+  <script src="/app.js?v=9"></script>
 </body>
 </html>
