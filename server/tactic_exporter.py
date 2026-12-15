@@ -143,17 +143,24 @@ def generate_practice_cfg(
 
 
 def pick_video_encoder(ffmpeg: str) -> List[str]:
-    """Auto-detect best available H.264 encoder in the user's FFmpeg build."""
-    try:
-        out = subprocess.check_output([ffmpeg, "-hide_banner", "-encoders"], text=True, stderr=subprocess.DEVNULL, timeout=5)
-    except Exception:
-        return ["-c:v", "mpeg4", "-q:v", "4"]
-    if "libx264" in out:
-        return ["-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p"]
-    if "h264_nvenc" in out:
-        return ["-c:v", "h264_nvenc", "-preset", "fast", "-pix_fmt", "yuv420p"]
-    if "h264_mf" in out:
-        return ["-c:v", "h264_mf", "-pix_fmt", "nv12"]
+    """Probe and select the first H.264 encoder that actually works on this machine."""
+    candidates = [
+        ["-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p"],
+        ["-c:v", "h264_mf", "-b:v", "4000k", "-pix_fmt", "nv12"],
+        ["-c:v", "h264_nvenc", "-preset", "fast", "-pix_fmt", "yuv420p"],
+        ["-c:v", "mpeg4", "-q:v", "4"],
+    ]
+    for cand in candidates:
+        try:
+            r = subprocess.run(
+                [ffmpeg, "-y", "-f", "lavfi", "-i", "color=c=black:s=160x120:d=0.1", *cand, "-f", "mp4", os.devnull],
+                capture_output=True,
+                timeout=8,
+            )
+            if r.returncode == 0:
+                return cand
+        except Exception:
+            continue
     return ["-c:v", "mpeg4", "-q:v", "4"]
 
 
@@ -326,7 +333,7 @@ class FFmpegBatchRecorder:
             merged_path = ""
             if recorded_files:
                 concat_txt = out_dir / "concat.txt"
-                concat_lines = [f"file '{p.name}'" for p in recorded_files]
+                concat_lines = [f"file '{str(p.resolve()).replace(chr(92), '/')}'" for p in recorded_files]
                 concat_txt.write_text("\n".join(concat_lines), encoding="utf-8")
                 merged_file = out_dir / f"{map_name}_R{round_num}_战术道具合集.mp4"
                 merge_cmd = [
@@ -334,6 +341,7 @@ class FFmpegBatchRecorder:
                     "-f", "concat", "-safe", "0",
                     "-i", str(concat_txt),
                     "-c", "copy",
+                    "-movflags", "+faststart",
                     str(merged_file),
                 ]
                 mproc = subprocess.run(merge_cmd, capture_output=True, text=True, timeout=60)
