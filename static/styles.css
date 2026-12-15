@@ -199,7 +199,12 @@ body.hud-mode #btnExitHud {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 7px;
+  gap: 6px;
+}
+
+.sync-bar .btn,
+.sync-bar .seg-btn {
+  white-space: nowrap;
 }
 
 .segmented {

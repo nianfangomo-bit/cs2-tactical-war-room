@@ -215,6 +215,9 @@
     if (firstPistol) {
       selectRound(firstPistol.round, false);
     }
+    if (state.viewMode === 'grid') {
+      renderMultiRoundGrid();
+    }
   }
 
   function populateRoutePlayerSelect() {
@@ -287,10 +290,11 @@
 
   function focusPlayer(steamid, playerName, syncToCs2 = true) {
     state.focusSteamId = steamid || null;
-    if (state.viewMode === 'routes') {
+    if (state.viewMode === 'routes' || state.viewMode === 'grid') {
       state.routePlayerId = steamid || 'ALL';
       const sel = $('routePlayerFilter');
       if (sel) sel.value = state.routePlayerId;
+      if (state.viewMode === 'grid') renderMultiRoundGrid();
     }
     renderPlayersPanel();
     updateHud();
@@ -323,6 +327,7 @@
         e.stopPropagation();
         if (e.target.checked) state.overlayDemoIds.add(d.id);
         else state.overlayDemoIds.delete(d.id);
+        if (state.viewMode === 'grid') renderMultiRoundGrid();
       });
       div.addEventListener('click', () => selectDemo(d.id));
       box.appendChild(div);
@@ -374,7 +379,10 @@
           <span class="hint">${r.score_ct}:${r.score_t}</span>
         </div>
       `;
-      div.addEventListener('click', () => selectRound(r.round, true));
+      div.addEventListener('click', () => {
+        if (state.viewMode !== 'replay') setViewMode('replay');
+        selectRound(r.round, true);
+      });
       box.appendChild(div);
     }
   }
@@ -633,7 +641,7 @@
     const isRouteLike = mode === 'routes' || mode === 'grid';
     $('replayOpts').classList.toggle('hidden', mode !== 'replay');
     $('routeOpts').classList.toggle('hidden', !isRouteLike);
-    $('btnRoutePlay').classList.toggle('hidden', mode !== 'routes');
+    $('btnRoutePlay').classList.toggle('hidden', !isRouteLike);
     $('timelineBar').classList.toggle('hidden', mode !== 'replay');
     $('roundGridStage').classList.toggle('hidden', mode !== 'grid');
 
@@ -649,7 +657,7 @@
       state.playing = false;
       updatePlayBtn();
     }
-    if (mode !== 'routes') {
+    if (!isRouteLike) {
       state.routePlaying = false;
       const rbtn = $('btnRoutePlay');
       if (rbtn) rbtn.textContent = '▶ 同步起跑';
@@ -661,6 +669,108 @@
     }
   }
 
+  let gridCache = { mapName: null, mapImg: null, cfg: null, items: [] };
+
+  function drawGridFrames(maxSec) {
+    const { mapImg, cfg, items } = gridCache;
+    if (!cfg || !items.length) return;
+    const size = 280;
+    const dpr = window.devicePixelRatio || 1;
+    const paletteT = ['#f59e0b', '#fbbf24', '#fb923c', '#f97316', '#fde047'];
+    const paletteCT = ['#38bdf8', '#60a5fa', '#3b82f6', '#22d3ee', '#818cf8'];
+
+    for (const entry of items) {
+      const { cvs, ctx, paths, timeEl } = entry;
+      if (cvs.width !== size * dpr) {
+        cvs.width = size * dpr;
+        cvs.height = size * dpr;
+      }
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.fillStyle = '#0b1220';
+      ctx.fillRect(0, 0, size, size);
+      if (mapImg && mapImg.complete && mapImg.naturalWidth > 0) {
+        ctx.drawImage(mapImg, 0, 0, size, size);
+      }
+
+      let tIdx = 0;
+      let ctIdx = 0;
+
+      for (const p of paths) {
+        const raw = p.points || [];
+        if (raw.length < 2) continue;
+
+        // Smooth interpolated head at exact maxSec
+        const pts = [];
+        for (let i = 0; i < raw.length; i++) {
+          if (raw[i][3] <= maxSec) {
+            pts.push(raw[i]);
+          } else {
+            if (i > 0 && raw[i - 1][3] < maxSec) {
+              const p0 = raw[i - 1];
+              const p1 = raw[i];
+              const ratio = (maxSec - p0[3]) / Math.max(0.001, p1[3] - p0[3]);
+              pts.push([
+                p0[0] + (p1[0] - p0[0]) * ratio,
+                p0[1] + (p1[1] - p0[1]) * ratio,
+                p0[2] + (p1[2] - p0[2]) * ratio,
+                maxSec,
+              ]);
+            }
+            break;
+          }
+        }
+        if (pts.length < 2) continue;
+
+        const color = p.team === 'CT'
+          ? paletteCT[(ctIdx++) % paletteCT.length]
+          : paletteT[(tIdx++) % paletteT.length];
+
+        ctx.save();
+        ctx.beginPath();
+        let started = false;
+        let last = null;
+        let prev = null;
+        for (const pt of pts) {
+          const sx = ((pt[0] - cfg.pos_x) / cfg.scale / 1024) * size;
+          const sy = ((cfg.pos_y - pt[1]) / cfg.scale / 1024) * size;
+          if (!started) { ctx.moveTo(sx, sy); started = true; }
+          else ctx.lineTo(sx, sy);
+          prev = last;
+          last = { sx, sy };
+        }
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 2.2;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.stroke();
+
+        if (last) {
+          ctx.fillStyle = color;
+          ctx.beginPath();
+          ctx.arc(last.sx, last.sy, 3.4, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 1.2;
+          ctx.stroke();
+          if (prev) {
+            const ang = Math.atan2(last.sy - prev.sy, last.sx - prev.sx);
+            const len = 6;
+            ctx.beginPath();
+            ctx.moveTo(last.sx, last.sy);
+            ctx.lineTo(last.sx - len * Math.cos(ang - 0.45), last.sy - len * Math.sin(ang - 0.45));
+            ctx.moveTo(last.sx, last.sy);
+            ctx.lineTo(last.sx - len * Math.cos(ang + 0.45), last.sy - len * Math.sin(ang + 0.45));
+            ctx.strokeStyle = '#ffffff';
+            ctx.lineWidth = 1.3;
+            ctx.stroke();
+          }
+        }
+        ctx.restore();
+      }
+      if (timeEl) timeEl.textContent = `前 ${maxSec.toFixed(1)}s`;
+    }
+  }
+
   function renderMultiRoundGrid() {
     const wrap = $('roundGridWrap');
     const active = getActiveDemo();
@@ -669,7 +779,6 @@
     const mapName = active.map_name;
     const cfg = radar && radar.mapData ? radar.mapData[mapName] : null;
     const soloSid = state.routePlayerId !== 'ALL' ? state.routePlayerId : null;
-    const maxSec = state.routeMaxSec;
 
     // Collect matching rounds across all checked demos of the same map
     const cards = [];
@@ -679,7 +788,6 @@
 
       for (const r of d.rounds) {
         const ec = r.economy || {};
-        // Filter by economy scope
         if (state.routeScope !== 'all') {
           if (state.routeScope === 'pistol') {
             if (!r.is_pistol) continue;
@@ -706,6 +814,7 @@
     }
 
     if (!cards.length) {
+      gridCache = { mapName, mapImg: null, cfg, items: [] };
       wrap.innerHTML = '<div class="empty-tip" style="grid-column:1/-1;padding:40px;">当前阵营/经济筛选下暂无匹配回合，可切换上方筛选条件</div>';
       return;
     }
@@ -713,76 +822,7 @@
     wrap.innerHTML = '';
     const mapImg = new Image();
     mapImg.src = `/maps/${mapName}.png`;
-
-    const drawAllCards = () => {
-      wrap.querySelectorAll('canvas.grid-card-canvas').forEach((cvs, idx) => {
-        const item = cards[idx];
-        if (!item || !cfg) return;
-        const size = 280;
-        const dpr = window.devicePixelRatio || 1;
-        cvs.width = size * dpr;
-        cvs.height = size * dpr;
-        const ctx = cvs.getContext('2d');
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        ctx.fillStyle = '#0b1220';
-        ctx.fillRect(0, 0, size, size);
-        if (mapImg.complete && mapImg.naturalWidth > 0) {
-          ctx.drawImage(mapImg, 0, 0, size, size);
-        }
-
-        const paletteT = ['#f59e0b', '#fbbf24', '#fb923c', '#f97316', '#fde047'];
-        const paletteCT = ['#38bdf8', '#60a5fa', '#3b82f6', '#22d3ee', '#818cf8'];
-        let tIdx = 0;
-        let ctIdx = 0;
-
-        for (const p of item.paths) {
-          const pts = p.points.filter((pt) => pt[3] <= maxSec);
-          if (pts.length < 2) continue;
-          const color = p.team === 'CT'
-            ? paletteCT[(ctIdx++) % paletteCT.length]
-            : paletteT[(tIdx++) % paletteT.length];
-
-          ctx.save();
-          ctx.beginPath();
-          let started = false;
-          let last = null;
-          let prev = null;
-          for (const pt of pts) {
-            const sx = ((pt[0] - cfg.pos_x) / cfg.scale / 1024) * size;
-            const sy = ((cfg.pos_y - pt[1]) / cfg.scale / 1024) * size;
-            if (!started) { ctx.moveTo(sx, sy); started = true; }
-            else ctx.lineTo(sx, sy);
-            prev = last;
-            last = { sx, sy };
-          }
-          ctx.strokeStyle = color;
-          ctx.lineWidth = 2.2;
-          ctx.lineCap = 'round';
-          ctx.lineJoin = 'round';
-          ctx.stroke();
-
-          if (last) {
-            ctx.fillStyle = color;
-            ctx.beginPath();
-            ctx.arc(last.sx, last.sy, 3.2, 0, Math.PI * 2);
-            ctx.fill();
-            if (prev) {
-              const ang = Math.atan2(last.sy - prev.sy, last.sx - prev.sx);
-              const len = 6;
-              ctx.beginPath();
-              ctx.moveTo(last.sx, last.sy);
-              ctx.lineTo(last.sx - len * Math.cos(ang - 0.45), last.sy - len * Math.sin(ang - 0.45));
-              ctx.moveTo(last.sx, last.sy);
-              ctx.lineTo(last.sx - len * Math.cos(ang + 0.45), last.sy - len * Math.sin(ang + 0.45));
-              ctx.strokeStyle = '#ffffff';
-              ctx.lineWidth = 1.4;
-              ctx.stroke();
-            }
-          }
-          ctx.restore();
-        }
-      });
-    };
+    const items = [];
 
     for (const c of cards) {
       const r = c.round;
@@ -801,7 +841,7 @@
         <canvas class="grid-card-canvas"></canvas>
         <div class="grid-card-foot">
           <span>${c.demo.filename.slice(0, 18)}…</span>
-          <span>前 ${maxSec.toFixed(0)}s</span>
+          <span class="grid-time-lbl">前 ${state.routeMaxSec.toFixed(1)}s</span>
         </div>
       `;
       cardEl.addEventListener('click', () => {
@@ -811,10 +851,18 @@
         setViewMode('replay');
       });
       wrap.appendChild(cardEl);
+      const cvs = cardEl.querySelector('canvas.grid-card-canvas');
+      items.push({
+        cvs,
+        ctx: cvs.getContext('2d'),
+        paths: c.paths,
+        timeEl: cardEl.querySelector('.grid-time-lbl'),
+      });
     }
 
-    if (mapImg.complete) drawAllCards();
-    else mapImg.onload = drawAllCards;
+    gridCache = { mapName, mapImg, cfg, items };
+    if (mapImg.complete) drawGridFrames(state.routeMaxSec);
+    else mapImg.onload = () => drawGridFrames(state.routeMaxSec);
   }
 
   // ---------- Route Overlay Aggregation ----------
@@ -894,9 +942,9 @@
         focusSteamId: state.focusSteamId,
         options: state.options,
       });
-    } else if (state.viewMode === 'routes' && demo) {
+    } else if ((state.viewMode === 'routes' || state.viewMode === 'grid') && demo) {
       if (state.routePlaying) {
-        state.routeMaxSec += dt * 1.4; // smooth real-time+ ghost race
+        state.routeMaxSec += dt * 1.4; // smooth real-time+ synchronized ghost start
         if (state.routeMaxSec >= 25) {
           state.routeMaxSec = 25;
           state.routePlaying = false;
@@ -906,15 +954,20 @@
         $('routeSecSlider').value = state.routeMaxSec.toFixed(1);
         $('routeSecVal').textContent = state.routeMaxSec.toFixed(1);
         $('hudClock').textContent = `${state.routeMaxSec.toFixed(1)}s`;
+        if (state.viewMode === 'grid') {
+          drawGridFrames(state.routeMaxSec);
+        }
       }
-      const soloPlayer = state.routePlayerId !== 'ALL';
-      radar.renderRouteOverlay({
-        mapName: demo.map_name,
-        paths: collectOverlayPaths(),
-        maxSec: state.routeMaxSec,
-        focusSteamId: state.focusSteamId,
-        soloPlayer,
-      });
+      if (state.viewMode === 'routes') {
+        const soloPlayer = state.routePlayerId !== 'ALL';
+        radar.renderRouteOverlay({
+          mapName: demo.map_name,
+          paths: collectOverlayPaths(),
+          maxSec: state.routeMaxSec,
+          focusSteamId: state.focusSteamId,
+          soloPlayer,
+        });
+      }
     }
 
     requestAnimationFrame(loop);
@@ -1032,7 +1085,7 @@
       state.routeMaxSec = Number(e.target.value);
       $('routeSecVal').textContent = state.routeMaxSec.toFixed(1);
       $('hudClock').textContent = `${state.routeMaxSec.toFixed(1)}s`;
-      onRouteFilterChange();
+      if (state.viewMode === 'grid') drawGridFrames(state.routeMaxSec);
     });
     $('btnClearFocus').addEventListener('click', () => {
       state.routePlayerId = 'ALL';
@@ -1117,24 +1170,51 @@
     // Keyboard shortcuts
     window.addEventListener('keydown', (e) => {
       if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
+      if (e.code === 'Escape') {
+        ['localDemoModal', 'cs2Modal', 'cfgModal', 'recordModal'].forEach((id) =>
+          $(id)?.classList.add('hidden')
+        );
+        return;
+      }
       if (e.code === 'Space') {
         e.preventDefault();
-        $('btnPlayPause').click();
+        if (state.viewMode === 'replay') $('btnPlayPause').click();
+        else $('btnRoutePlay').click();
       } else if (e.code === 'KeyF') {
         e.preventDefault();
         $('btnFocusCanvas').click();
       } else if (e.code === 'ArrowLeft') {
-        const r = getActiveRound();
-        if (!r) return;
-        state.currentTick = Math.max(r.start_tick, state.currentTick - TICK_RATE);
-        $('timelineSlider').value = Math.round(state.currentTick);
-        updateHud();
+        if (state.viewMode === 'replay') {
+          const r = getActiveRound();
+          if (!r) return;
+          state.currentTick = Math.max(r.start_tick, state.currentTick - TICK_RATE);
+          $('timelineSlider').value = Math.round(state.currentTick);
+          updateHud();
+        } else {
+          state.routePlaying = false;
+          $('btnRoutePlay').textContent = '▶ 同步起跑';
+          state.routeMaxSec = Math.max(0, state.routeMaxSec - 1);
+          $('routeSecSlider').value = state.routeMaxSec.toFixed(1);
+          $('routeSecVal').textContent = state.routeMaxSec.toFixed(1);
+          $('hudClock').textContent = `${state.routeMaxSec.toFixed(1)}s`;
+          if (state.viewMode === 'grid') drawGridFrames(state.routeMaxSec);
+        }
       } else if (e.code === 'ArrowRight') {
-        const r = getActiveRound();
-        if (!r) return;
-        state.currentTick = Math.min(r.tail_tick, state.currentTick + TICK_RATE);
-        $('timelineSlider').value = Math.round(state.currentTick);
-        updateHud();
+        if (state.viewMode === 'replay') {
+          const r = getActiveRound();
+          if (!r) return;
+          state.currentTick = Math.min(r.tail_tick, state.currentTick + TICK_RATE);
+          $('timelineSlider').value = Math.round(state.currentTick);
+          updateHud();
+        } else {
+          state.routePlaying = false;
+          $('btnRoutePlay').textContent = '▶ 同步起跑';
+          state.routeMaxSec = Math.min(25, state.routeMaxSec + 1);
+          $('routeSecSlider').value = state.routeMaxSec.toFixed(1);
+          $('routeSecVal').textContent = state.routeMaxSec.toFixed(1);
+          $('hudClock').textContent = `${state.routeMaxSec.toFixed(1)}s`;
+          if (state.viewMode === 'grid') drawGridFrames(state.routeMaxSec);
+        }
       }
     });
 
@@ -1240,6 +1320,7 @@
 
     // Pure Mini-Map HUD Mode (for Picture-in-Picture / OBS)
     const setHudMode = (on) => {
+      if (on && state.viewMode === 'grid') setViewMode('replay');
       document.body.classList.toggle('hud-mode', on);
       setTimeout(() => radar && radar.resize(), 30);
     };
