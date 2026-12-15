@@ -601,8 +601,8 @@ class FFmpegBatchRecorder:
                 safe_slug = "".join(c if c.isalnum() or c in ("_", "-") else "_" for c in clip.get("slug", f"clip_{idx}"))
                 out_file = out_dir / f"{idx:02d}_{safe_slug}.mp4"
 
-                # Step A: Seek slightly before start_tick, settle 1.3s, pause cleanly to lock POV without jumpiness
-                lead_ticks = int(64 * 1.3 * timescale)
+                # Step A: Seek smoothly to lead_tick, let CS2 settle, lock POV cleanly WITHOUT pausing mid-playback
+                lead_ticks = int(64 * 1.1 * timescale)
                 seek_tick = max(0, start_tick - lead_ticks)
                 self.bridge.send_commands(
                     [
@@ -612,18 +612,12 @@ class FFmpegBatchRecorder:
                     ],
                     force=True,
                 )
-                time.sleep(1.3)
-                # Pause cleanly while switching POV so we don't miss the throw or look jumpy
-                self.bridge.send_command("demo_pause", force=True)
-                time.sleep(0.15)
+                time.sleep(0.95)
                 self.bridge.switch_to_first_person(
                     steamid=player_steamid,
                     player_name=player_name,
                     force=True,
                 )
-                # Re-seek cleanly back to start_tick? No, staying paused at start_tick+1.3s or leading by 1.3s:
-                # Resume playback and immediately start FFmpeg capture!
-                self.bridge.send_command("demo_resume", force=True)
                 time.sleep(0.15)
 
                 import unicodedata
@@ -653,8 +647,6 @@ class FFmpegBatchRecorder:
                 if proc.returncode != 0 and input_target != "desktop":
                     cmd[cmd.index(input_target)] = "desktop"
                     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=int(record_dur) + 25)
-
-                self.bridge.send_command("demo_pause", force=True)
 
                 if out_file.exists() and out_file.stat().st_size > 1000:
                     recorded_files.append(out_file)

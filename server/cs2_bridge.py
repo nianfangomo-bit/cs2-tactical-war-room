@@ -223,8 +223,8 @@ class CS2SyncBridge:
             elif player_name and player_name in self._slot_by_name:
                 oslot = self._slot_by_name[player_name]
         if oslot is not None:
-            # In CS2, observer_slot 0 corresponds to spec_player 10 (slot 1..9 -> 1..9)
-            return str(10 if oslot == 0 else oslot)
+            # In CS2, spec_player accepts observer_slot directly (1..9, and 0 for 10th player)
+            return str(oslot)
         safe_name = str(player_name or "").replace('"', "").strip()
         return f'"{safe_name}"' if safe_name else ""
 
@@ -264,23 +264,17 @@ class CS2SyncBridge:
         target = self.resolve_spec_target(steamid, player_name)
         last_res: Dict[str, Any] = {"ok": False}
         if target:
-            last_res = self.send_commands([f"spec_player {target}"], force=force)
-            time.sleep(0.32)
+            last_res = self.send_commands([f"spec_player {target}", "spec_mode 1"], force=force)
+            time.sleep(0.25)
 
         matched = _is_matched()
-        if matched is None:
-            # No GSI feedback available: enforce first-person once and return
-            self.send_command("spec_mode 1", force=force)
-            return last_res
+        if matched is None or matched is True:
+            return {"ok": True, "matched": bool(matched)}
 
-        if matched is True:
-            self.send_command("spec_mode 1", force=force)
-            return {"ok": True, "matched": True}
-
-        # Step 3: GSI is live but slot didn't hit target -> step deterministically with spec_next (immune to Unicode names & slot offsets)
-        for _ in range(11):
+        # Step 3: Fast fallback step with spec_next only if slot didn't match directly
+        for _ in range(10):
             self.send_command("spec_next", force=force)
-            time.sleep(0.22)
+            time.sleep(0.10)
             if _is_matched() is True:
                 self.send_command("spec_mode 1", force=force)
                 return {"ok": True, "matched": True, "via": "spec_next"}
