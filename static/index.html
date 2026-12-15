@@ -109,7 +109,8 @@
       <div class="radar-toolbar">
         <div class="segmented segmented-accent" id="viewModeGroup">
           <button class="seg-btn active" data-view="replay">2D 战术回放</button>
-          <button class="seg-btn" data-view="routes">路线与经济叠加</button>
+          <button class="seg-btn" data-view="routes">路线叠加</button>
+          <button class="seg-btn" data-view="grid">多回合宫格对比</button>
         </div>
 
         <div class="toolbar-opts" id="replayOpts">
@@ -151,6 +152,11 @@
       <!-- Holographic Radar Stage -->
       <div class="radar-stage" id="radarStage">
         <canvas id="radarCanvas"></canvas>
+
+        <!-- Multi-Round Small Multiples Grid (Same Map, Side-by-Side Rounds) -->
+        <div class="round-grid-stage hidden" id="roundGridStage">
+          <div class="round-grid-wrap" id="roundGridWrap"></div>
+        </div>
 
         <!-- Floating Focus Pill & Exit HUD button -->
         <div class="radar-hud-top" id="radarHudTop">

@@ -630,18 +630,183 @@
     document.querySelectorAll('#viewModeGroup .seg-btn').forEach((b) => {
       b.classList.toggle('active', b.dataset.view === mode);
     });
+    const isRouteLike = mode === 'routes' || mode === 'grid';
     $('replayOpts').classList.toggle('hidden', mode !== 'replay');
-    $('routeOpts').classList.toggle('hidden', mode !== 'routes');
+    $('routeOpts').classList.toggle('hidden', !isRouteLike);
+    $('btnRoutePlay').classList.toggle('hidden', mode !== 'routes');
     $('timelineBar').classList.toggle('hidden', mode !== 'replay');
-    if (mode === 'routes') {
+    $('roundGridStage').classList.toggle('hidden', mode !== 'grid');
+
+    if (mode !== 'replay') {
       state.playing = false;
       updatePlayBtn();
-    } else {
+    }
+    if (mode !== 'routes') {
       state.routePlaying = false;
       const rbtn = $('btnRoutePlay');
       if (rbtn) rbtn.textContent = '▶ 同步起跑';
     }
-    setTimeout(() => radar && radar.resize(), 20);
+    if (mode === 'grid') {
+      renderMultiRoundGrid();
+    } else {
+      setTimeout(() => radar && radar.resize(), 20);
+    }
+  }
+
+  function renderMultiRoundGrid() {
+    const wrap = $('roundGridWrap');
+    const active = getActiveDemo();
+    if (!wrap || !active) return;
+
+    const mapName = active.map_name;
+    const cfg = radar && radar.mapData ? radar.mapData[mapName] : null;
+    const soloSid = state.routePlayerId !== 'ALL' ? state.routePlayerId : null;
+    const maxSec = state.routeMaxSec;
+
+    // Collect matching rounds across all checked demos of the same map
+    const cards = [];
+    for (const d of state.demos) {
+      if (d.map_name !== mapName) continue;
+      if (!state.overlayDemoIds.has(d.id)) continue;
+
+      for (const r of d.rounds) {
+        const ec = r.economy || {};
+        // Filter by economy scope
+        if (state.routeScope !== 'all') {
+          if (state.routeScope === 'pistol') {
+            if (!r.is_pistol) continue;
+          } else {
+            if (state.routeTeam === 'T' && ec.T?.type !== state.routeScope) continue;
+            if (state.routeTeam === 'CT' && ec.CT?.type !== state.routeScope) continue;
+            if (state.routeTeam === 'ALL' && ec.T?.type !== state.routeScope && ec.CT?.type !== state.routeScope) continue;
+          }
+        }
+
+        const pBySid = {};
+        for (const p of r.players) pBySid[p.steamid] = p;
+        const paths = [];
+        for (const [sid, pts] of Object.entries(r.opening_paths || {})) {
+          const meta = pBySid[sid];
+          if (!meta) continue;
+          if (soloSid && sid !== soloSid) continue;
+          if (state.routeTeam !== 'ALL' && meta.team !== state.routeTeam) continue;
+          paths.push({ steamid: sid, name: meta.name, team: meta.team, points: pts });
+        }
+        if (!paths.length) continue;
+        cards.push({ demo: d, round: r, paths });
+      }
+    }
+
+    if (!cards.length) {
+      wrap.innerHTML = '<div class="empty-tip" style="grid-column:1/-1;padding:40px;">当前阵营/经济筛选下暂无匹配回合，可切换上方筛选条件</div>';
+      return;
+    }
+
+    wrap.innerHTML = '';
+    const mapImg = new Image();
+    mapImg.src = `/maps/${mapName}.png`;
+
+    const drawAllCards = () => {
+      wrap.querySelectorAll('canvas.grid-card-canvas').forEach((cvs, idx) => {
+        const item = cards[idx];
+        if (!item || !cfg) return;
+        const size = 280;
+        const dpr = window.devicePixelRatio || 1;
+        cvs.width = size * dpr;
+        cvs.height = size * dpr;
+        const ctx = cvs.getContext('2d');
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.fillStyle = '#0b1220';
+        ctx.fillRect(0, 0, size, size);
+        if (mapImg.complete && mapImg.naturalWidth > 0) {
+          ctx.drawImage(mapImg, 0, 0, size, size);
+        }
+
+        const paletteT = ['#f59e0b', '#fbbf24', '#fb923c', '#f97316', '#fde047'];
+        const paletteCT = ['#38bdf8', '#60a5fa', '#3b82f6', '#22d3ee', '#818cf8'];
+        let tIdx = 0;
+        let ctIdx = 0;
+
+        for (const p of item.paths) {
+          const pts = p.points.filter((pt) => pt[3] <= maxSec);
+          if (pts.length < 2) continue;
+          const color = p.team === 'CT'
+            ? paletteCT[(ctIdx++) % paletteCT.length]
+            : paletteT[(tIdx++) % paletteT.length];
+
+          ctx.save();
+          ctx.beginPath();
+          let started = false;
+          let last = null;
+          let prev = null;
+          for (const pt of pts) {
+            const sx = ((pt[0] - cfg.pos_x) / cfg.scale / 1024) * size;
+            const sy = ((cfg.pos_y - pt[1]) / cfg.scale / 1024) * size;
+            if (!started) { ctx.moveTo(sx, sy); started = true; }
+            else ctx.lineTo(sx, sy);
+            prev = last;
+            last = { sx, sy };
+          }
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 2.2;
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          ctx.stroke();
+
+          if (last) {
+            ctx.fillStyle = color;
+            ctx.beginPath();
+            ctx.arc(last.sx, last.sy, 3.2, 0, Math.PI * 2);
+            ctx.fill();
+            if (prev) {
+              const ang = Math.atan2(last.sy - prev.sy, last.sx - prev.sx);
+              const len = 6;
+              ctx.beginPath();
+              ctx.moveTo(last.sx, last.sy);
+              ctx.lineTo(last.sx - len * Math.cos(ang - 0.45), last.sy - len * Math.sin(ang - 0.45));
+              ctx.moveTo(last.sx, last.sy);
+              ctx.lineTo(last.sx - len * Math.cos(ang + 0.45), last.sy - len * Math.sin(ang + 0.45));
+              ctx.strokeStyle = '#ffffff';
+              ctx.lineWidth = 1.4;
+              ctx.stroke();
+            }
+          }
+          ctx.restore();
+        }
+      });
+    };
+
+    for (const c of cards) {
+      const r = c.round;
+      const ec = r.economy || {};
+      const sideEc = state.routeTeam === 'CT' ? ec.CT : (state.routeTeam === 'T' ? ec.T : (ec.T || ec.CT));
+      const econStr = sideEc ? `${sideEc.label} $${(sideEc.equip / 1000).toFixed(1)}k` : '';
+      const winCls = r.winner === 'CT' ? 'badge-win-ct' : 'badge-win-t';
+      const cardEl = document.createElement('div');
+      cardEl.className = 'grid-round-card';
+      cardEl.title = '点击进入该回合 2D 战术回放';
+      cardEl.innerHTML = `
+        <div class="grid-card-head">
+          <div><strong>R${r.round}</strong> <span class="hint">${econStr}</span></div>
+          <span class="${winCls}">${r.winner || '-'} 胜 (${r.score_ct}:${r.score_t})</span>
+        </div>
+        <canvas class="grid-card-canvas"></canvas>
+        <div class="grid-card-foot">
+          <span>${c.demo.filename.slice(0, 18)}…</span>
+          <span>前 ${maxSec.toFixed(0)}s</span>
+        </div>
+      `;
+      cardEl.addEventListener('click', () => {
+        state.activeDemoId = c.demo.id;
+        renderDemoList();
+        selectRound(r.round, true);
+        setViewMode('replay');
+      });
+      wrap.appendChild(cardEl);
+    }
+
+    if (mapImg.complete) drawAllCards();
+    else mapImg.onload = drawAllCards;
   }
 
   // ---------- Route Overlay Aggregation ----------
@@ -831,14 +996,18 @@
     $('optTrail').addEventListener('change', (e) => { state.options.showTrail = e.target.checked; });
     $('optLevel').addEventListener('change', (e) => { radar.levelMode = e.target.value; });
 
-    // Route overlay options
-    $('routeTeamFilter').addEventListener('change', (e) => { state.routeTeam = e.target.value; });
-    $('routeScopeFilter').addEventListener('change', (e) => { state.routeScope = e.target.value; });
+    // Route overlay & grid options
+    const onRouteFilterChange = () => {
+      if (state.viewMode === 'grid') renderMultiRoundGrid();
+    };
+    $('routeTeamFilter').addEventListener('change', (e) => { state.routeTeam = e.target.value; onRouteFilterChange(); });
+    $('routeScopeFilter').addEventListener('change', (e) => { state.routeScope = e.target.value; onRouteFilterChange(); });
     $('routePlayerFilter').addEventListener('change', (e) => {
       state.routePlayerId = e.target.value;
       state.focusSteamId = state.routePlayerId === 'ALL' ? null : state.routePlayerId;
       renderPlayersPanel();
       updateHud();
+      onRouteFilterChange();
     });
     $('btnRoutePlay').addEventListener('click', () => {
       if (!state.routePlaying && state.routeMaxSec >= 24.5) {
@@ -855,6 +1024,7 @@
       state.routeMaxSec = Number(e.target.value);
       $('routeSecVal').textContent = state.routeMaxSec.toFixed(1);
       $('hudClock').textContent = `${state.routeMaxSec.toFixed(1)}s`;
+      onRouteFilterChange();
     });
     $('btnClearFocus').addEventListener('click', () => {
       state.routePlayerId = 'ALL';
@@ -1335,8 +1505,7 @@
         if (match) {
           await loadLocalDemoPath(match.path);
           const view = params.get('view');
-          if (view === 'routes') {
-            setViewMode('routes');
+          if (view === 'routes' || view === 'grid') {
             const scope = params.get('scope');
             if (scope) {
               state.routeScope = scope;
@@ -1361,6 +1530,7 @@
                 updateHud();
               }
             }
+            setViewMode(view);
           } else {
             const sec = Number(params.get('sec') || '0');
             const r = getActiveRound();
