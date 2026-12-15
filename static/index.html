@@ -50,6 +50,9 @@
       <button class="btn btn-glass btn-sm" id="btnHudMode" title="隐藏全部 UI，仅保留 2D 小地图">
         小地图
       </button>
+      <button class="btn btn-glass btn-sm" id="btnCfgMgr" title="备份/恢复游戏原生 CFG，管理录制专用 CFG">
+        CFG 管理
+      </button>
       <button class="btn btn-glass btn-sm" id="btnCs2Setup">
         <span class="status-dot" id="cs2StatusDot"></span>
         CS2 连接
@@ -419,7 +422,42 @@
     </div>
   </div>
 
-  <script src="/radar.js?v=9"></script>
-  <script src="/app.js?v=9"></script>
+  <!-- Modal: Player CFG Backup & Recording CFG Manager -->
+  <div class="modal-backdrop hidden" id="cfgMgrModal">
+    <div class="modal modal-lg">
+      <div class="modal-head">
+        <h3>游戏 CFG 备份与录制配置</h3>
+        <button class="btn btn-xs btn-glass" id="btnCloseCfgMgr">关闭</button>
+      </div>
+      <div class="modal-body">
+        <div class="status-card">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+            <div>
+              <div class="sc-label">玩家游戏原生 CFG 备份（含 Steam Cloud local/remote）</div>
+              <div class="sc-val" id="cfgBackupState" style="margin-top:2px;">检查中...</div>
+              <div class="sc-sub" id="cfgBackupSub">-</div>
+            </div>
+            <div style="display:flex;gap:6px;">
+              <button class="btn btn-sm btn-primary" id="btnDoBackupCfg">立即备份游戏 CFG</button>
+              <button class="btn btn-sm btn-accent" id="btnDoRestoreCfg">恢复游戏 CFG</button>
+            </div>
+          </div>
+          <div class="status-msg" id="cfgMgrBackupMsg"></div>
+        </div>
+
+        <div class="status-card">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <div class="sc-label">录制专用 CFG（cs2_scout_record.cfg，录屏时自动加载）</div>
+            <button class="btn btn-sm btn-primary" id="btnSaveRecCfg">保存并同步到 CS2</button>
+          </div>
+          <textarea id="recCfgEditor" class="cfg-textarea" spellcheck="false"></textarea>
+          <div class="status-msg" id="cfgMgrRecMsg"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/radar.js?v=10"></script>
+  <script src="/app.js?v=10"></script>
 </body>
 </html>

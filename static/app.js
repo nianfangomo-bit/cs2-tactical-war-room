@@ -1284,7 +1284,7 @@
     window.addEventListener('keydown', (e) => {
       if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
       if (e.code === 'Escape') {
-        ['localDemoModal', 'cs2Modal', 'cfgModal', 'recordModal'].forEach((id) =>
+        ['localDemoModal', 'cs2Modal', 'cfgModal', 'recordModal', 'cfgMgrModal'].forEach((id) =>
           $(id)?.classList.add('hidden')
         );
         return;
@@ -1350,6 +1350,81 @@
           });
         }
       });
+    });
+
+    // Player CFG Backup & Recording CFG Manager Modal
+    const refreshCfgManager = async () => {
+      try {
+        const res = await fetch('/api/cfg/status');
+        const st = await res.json();
+        if (st.has_backup) {
+          $('cfgBackupState').textContent = `已备份 ${st.backup_count} 个配置文件`;
+          $('cfgBackupState').style.color = st.restore_recommended ? '#d97706' : '#16a34a';
+          $('cfgBackupSub').textContent = `最近备份: ${st.backup_time}${st.restore_recommended ? ' · 上次录制后尚未恢复原生配置' : ''}`;
+        } else {
+          $('cfgBackupState').textContent = '尚未备份';
+          $('cfgBackupState').style.color = '#64748b';
+          $('cfgBackupSub').textContent = '首次录屏前会自动备份你的画质、准星与键位配置';
+        }
+        $('recCfgEditor').value = st.recording_cfg || '';
+      } catch (e) {}
+    };
+
+    $('btnCfgMgr').addEventListener('click', () => {
+      $('cfgMgrModal').classList.remove('hidden');
+      $('cfgMgrBackupMsg').textContent = '';
+      $('cfgMgrRecMsg').textContent = '';
+      refreshCfgManager();
+    });
+    $('btnCloseCfgMgr').addEventListener('click', () => $('cfgMgrModal').classList.add('hidden'));
+
+    $('btnDoBackupCfg').addEventListener('click', async () => {
+      $('cfgMgrBackupMsg').textContent = '正在备份游戏配置...';
+      $('cfgMgrBackupMsg').classList.remove('err');
+      const res = await fetch('/api/cfg/backup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ force: true }),
+      });
+      const data = await res.json();
+      if (data.ok) {
+        $('cfgMgrBackupMsg').textContent = `备份成功 (${data.count} 个文件): ${data.backup_dir}`;
+        refreshCfgManager();
+      } else {
+        $('cfgMgrBackupMsg').textContent = data.error || '备份失败';
+        $('cfgMgrBackupMsg').classList.add('err');
+      }
+    });
+
+    $('btnDoRestoreCfg').addEventListener('click', async () => {
+      $('cfgMgrBackupMsg').textContent = '正在恢复游戏配置...';
+      $('cfgMgrBackupMsg').classList.remove('err');
+      const res = await fetch('/api/cfg/restore', { method: 'POST' });
+      const data = await res.json();
+      if (data.ok) {
+        $('cfgMgrBackupMsg').textContent = `已成功恢复 ${data.restored} 个原生游戏配置文件（备份时间 ${data.backup_time}）`;
+        refreshCfgManager();
+      } else {
+        $('cfgMgrBackupMsg').textContent = data.error || '恢复失败';
+        $('cfgMgrBackupMsg').classList.add('err');
+      }
+    });
+
+    $('btnSaveRecCfg').addEventListener('click', async () => {
+      $('cfgMgrRecMsg').textContent = '正在保存录制配置...';
+      const res = await fetch('/api/cfg/recording', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ content: $('recCfgEditor').value, sync_to_cs2: true }),
+      });
+      const data = await res.json();
+      if (data.ok) {
+        $('cfgMgrRecMsg').textContent = data.cs2_cfg_path
+          ? `已保存并同步到 CS2: ${data.cs2_cfg_path}`
+          : `已保存到本地: ${data.saved_path}`;
+      } else {
+        $('cfgMgrRecMsg').textContent = data.error || '保存失败';
+      }
     });
 
     // CS2 Helper modal

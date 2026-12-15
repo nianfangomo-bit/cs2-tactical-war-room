@@ -187,11 +187,12 @@ class FFmpegBatchRecorder:
          drives CS2 via `-netconport` and captures each clip with FFmpeg, then concatenates.
     """
 
-    def __init__(self, bridge, exports_dir: Path, static_dir: Optional[Path] = None, cache_dir: Optional[Path] = None):
+    def __init__(self, bridge, exports_dir: Path, static_dir: Optional[Path] = None, cache_dir: Optional[Path] = None, cfg_manager=None):
         self.bridge = bridge
         self.exports_dir = exports_dir
         self.static_dir = static_dir or (exports_dir.parent / "static")
         self.cache_dir = cache_dir or (exports_dir.parent / "cache")
+        self.cfg_manager = cfg_manager
         self.exports_dir.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
         self._stop_flag = False
@@ -534,7 +535,13 @@ class FFmpegBatchRecorder:
     ):
         recorded_files: List[Path] = []
         try:
-            # 0. Ensure GSI config is installed automatically so CS2 reports exact observer_slot 1..10!
+            # 0. Auto-backup player's native CS2 CFG + sync recording CFG + install GSI CFG!
+            if self.cfg_manager is not None:
+                with self._lock:
+                    self._status["current_label"] = "正在自动备份你的游戏原生 CFG 并同步录制配置..."
+                self.cfg_manager.backup_player_cfg(force=False)
+                self.cfg_manager.save_recording_cfg(self.cfg_manager.get_recording_cfg(), sync_to_cs2=True)
+                self.cfg_manager.write_recording_state("recording", "CS2 录制中，玩家原生配置已自动备份")
             try:
                 self.bridge.install_gsi_cfg()
             except Exception:
@@ -569,10 +576,10 @@ class FFmpegBatchRecorder:
             # 2. If we auto-launched CS2 (or demo filepath given), auto-load the demo via playdemo
             if demo_filepath and auto_launched:
                 with self._lock:
-                    self._status["current_label"] = "CS2 已就绪，正在自动载入 Demo..."
+                    self._status["current_label"] = "CS2 已就绪，正在载入录制 CFG 与 Demo..."
                 staged = self.bridge.stage_demo_for_playdemo(demo_filepath)
                 self.bridge.send_commands(
-                    [f'playdemo "{staged}"', "spec_autodirector 0", "spec_overview_mode 0", "spec_show_xray 1"],
+                    ["exec cs2_scout_record", f'playdemo "{staged}"'],
                     force=True,
                 )
                 for sec in range(1, 15):
@@ -581,8 +588,9 @@ class FFmpegBatchRecorder:
                             return
                         self._status["current_label"] = f"正在等待 CS2 加载地图与 Demo ({sec}/14s)..."
                     time.sleep(1.0)
+                self.bridge.send_command("exec cs2_scout_record", force=True)
             else:
-                self.bridge.send_commands(["spec_autodirector 0", "spec_overview_mode 0", "spec_show_xray 1"], force=True)
+                self.bridge.send_command("exec cs2_scout_record", force=True)
 
             enc_args = pick_video_encoder(ffmpeg)
             font_opt = find_cjk_fontfile()

@@ -260,11 +260,11 @@ class CS2SyncBridge:
         if matched is True:
             return {"ok": True, "matched": True}
 
-        # Step 2: Single clean attempt with GSI slot (or quoted name if ASCII)
+        # Step 2: Single clean attempt with GSI slot (or quoted name if ASCII); spec_mode 5 = First-Person POV in CS2!
         target = self.resolve_spec_target(steamid, player_name)
         last_res: Dict[str, Any] = {"ok": False}
         if target:
-            last_res = self.send_commands([f"spec_player {target}", "spec_mode 1"], force=force)
+            last_res = self.send_commands(["spec_mode 5", f"spec_player {target}"], force=force)
             time.sleep(0.25)
 
         matched = _is_matched()
@@ -276,7 +276,7 @@ class CS2SyncBridge:
             self.send_command("spec_next", force=force)
             time.sleep(0.10)
             if _is_matched() is True:
-                self.send_command("spec_mode 1", force=force)
+                self.send_command("spec_mode 5", force=force)
                 return {"ok": True, "matched": True, "via": "spec_next"}
 
         return last_res

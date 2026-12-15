@@ -17,13 +17,15 @@ UPLOAD_DIR = BASE_DIR / "uploads"
 EXPORTS_DIR = BASE_DIR / "exports"
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from config_manager import CS2ConfigManager
 from cs2_bridge import CS2SyncBridge
 from demo_service import parse_demo_file, scan_local_demos
 from tactic_exporter import FFmpegBatchRecorder, generate_practice_cfg
 
 HTTP_PORT = int(os.environ.get("CS2_SCOUT_PORT", "18765"))
 BRIDGE = CS2SyncBridge(netcon_port=2121, http_port=HTTP_PORT)
-RECORDER = FFmpegBatchRecorder(BRIDGE, EXPORTS_DIR, STATIC_DIR, CACHE_DIR)
+CFG_MGR = CS2ConfigManager(BASE_DIR, BRIDGE)
+RECORDER = FFmpegBatchRecorder(BRIDGE, EXPORTS_DIR, STATIC_DIR, CACHE_DIR, cfg_manager=CFG_MGR)
 
 
 class ScoutHandler(BaseHTTPRequestHandler):
@@ -78,6 +80,10 @@ class ScoutHandler(BaseHTTPRequestHandler):
 
         if path == "/api/tactics/record-status":
             self._send_json(RECORDER.get_status())
+            return
+
+        if path == "/api/cfg/status":
+            self._send_json(CFG_MGR.get_status())
             return
 
         if path == "/api/events":
@@ -280,6 +286,35 @@ class ScoutHandler(BaseHTTPRequestHandler):
         if path == "/api/tactics/record-stop":
             RECORDER.stop()
             self._send_json({"ok": True, "status": RECORDER.get_status()})
+            return
+
+        if path == "/api/cfg/backup":
+            try:
+                body = self._read_json_body()
+                res = CFG_MGR.backup_player_cfg(force=bool(body.get("force", True)))
+                self._send_json(res, status=200 if res.get("ok") else 400)
+            except Exception as e:
+                self._send_json({"ok": False, "error": str(e)}, status=400)
+            return
+
+        if path == "/api/cfg/restore":
+            try:
+                res = CFG_MGR.restore_player_cfg()
+                self._send_json(res, status=200 if res.get("ok") else 400)
+            except Exception as e:
+                self._send_json({"ok": False, "error": str(e)}, status=400)
+            return
+
+        if path == "/api/cfg/recording":
+            try:
+                body = self._read_json_body()
+                res = CFG_MGR.save_recording_cfg(
+                    content=str(body.get("content", "")),
+                    sync_to_cs2=bool(body.get("sync_to_cs2", True)),
+                )
+                self._send_json(res)
+            except Exception as e:
+                self._send_json({"ok": False, "error": str(e)}, status=400)
             return
 
         if path == "/api/cs2/control":
