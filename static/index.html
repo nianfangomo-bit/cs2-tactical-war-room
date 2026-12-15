@@ -346,6 +346,13 @@
           <div class="status-card">
             <div class="sc-label">录制条件</div>
             <div class="rec-filter-row">
+              <span>画面</span>
+              <select id="recModeSelect" class="select-sm" style="flex:1;">
+                <option value="radar2d">2D 战术雷达（免开游戏，秒出片）</option>
+                <option value="cs2">CS2 第一视角（自动启动 CS2 录屏）</option>
+              </select>
+            </div>
+            <div class="rec-filter-row">
               <span>内容</span>
               <select id="recScopeSelect" class="select-sm" style="flex:1;">
                 <option value="utils">回合道具</option>
@@ -382,6 +389,7 @@
             <div class="local-dir-row" style="margin-top:auto;">
               <button class="btn btn-primary" id="btnStartBatchRecord" style="flex:1;">开始录制</button>
               <button class="btn btn-outline hidden" id="btnStopBatchRecord">停止</button>
+              <button class="btn btn-accent hidden" id="btnOpenRecordDir">打开目录</button>
             </div>
           </div>
         </div>
@@ -400,7 +408,7 @@
     </div>
   </div>
 
-  <script src="/radar.js?v=6"></script>
-  <script src="/app.js?v=6"></script>
+  <script src="/radar.js?v=7"></script>
+  <script src="/app.js?v=7"></script>
 </body>
 </html>

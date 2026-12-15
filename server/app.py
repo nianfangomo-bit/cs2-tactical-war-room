@@ -23,7 +23,7 @@ from tactic_exporter import FFmpegBatchRecorder, generate_practice_cfg
 
 HTTP_PORT = int(os.environ.get("CS2_SCOUT_PORT", "18765"))
 BRIDGE = CS2SyncBridge(netcon_port=2121, http_port=HTTP_PORT)
-RECORDER = FFmpegBatchRecorder(BRIDGE, EXPORTS_DIR)
+RECORDER = FFmpegBatchRecorder(BRIDGE, EXPORTS_DIR, STATIC_DIR, CACHE_DIR)
 
 
 class ScoutHandler(BaseHTTPRequestHandler):
@@ -248,11 +248,31 @@ class ScoutHandler(BaseHTTPRequestHandler):
                     map_name=str(body.get("map_name", "de_mirage")),
                     round_num=int(body.get("round_num", 1)),
                     clips_spec=body.get("clips") or [],
+                    record_mode=str(body.get("record_mode", "radar2d")),
+                    demo_id=str(body.get("demo_id", "")),
+                    demo_filepath=str(body.get("demo_filepath", "")),
                     window_title=str(body.get("window_title", "Counter-Strike 2")),
-                    fps=int(body.get("fps", 30)),
+                    fps=int(body.get("fps", 24)),
                     timescale=float(body.get("timescale", 1.0)),
                 )
                 self._send_json(res, status=200 if res.get("ok") else 400)
+            except Exception as e:
+                self._send_json({"ok": False, "error": str(e)}, status=400)
+            return
+
+        if path == "/api/tactics/open-dir":
+            try:
+                body = self._read_json_body()
+                target_path = Path(str(body.get("path", "")))
+                if target_path.exists():
+                    if target_path.is_file():
+                        import subprocess
+                        subprocess.Popen(["explorer", "/select,", str(target_path)])
+                    else:
+                        os.startfile(str(target_path))
+                    self._send_json({"ok": True})
+                else:
+                    self._send_json({"ok": False, "error": "目录不存在"}, status=404)
             except Exception as e:
                 self._send_json({"ok": False, "error": str(e)}, status=400)
             return

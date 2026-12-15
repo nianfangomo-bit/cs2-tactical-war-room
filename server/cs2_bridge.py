@@ -214,23 +214,108 @@ class CS2SyncBridge:
         return GSI_CFG_TEMPLATE.format(http_port=self.http_port)
 
     @staticmethod
+    def find_steam_and_cs2() -> Dict[str, str]:
+        """Locate Steam & CS2 directories automatically via Windows Registry + libraryfolders.vdf."""
+        import re
+        steam_dir = ""
+        libs: List[Path] = []
+        try:
+            import winreg
+            key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam")
+            sp, _ = winreg.QueryValueEx(key, "SteamPath")
+            if sp:
+                steam_dir = str(Path(sp))
+                libs.append(Path(sp))
+                vdf = Path(sp) / "steamapps" / "libraryfolders.vdf"
+                if vdf.exists():
+                    txt = vdf.read_text(encoding="utf-8", errors="ignore")
+                    for m in re.findall(r'"path"\s+"([^"]+)"', txt):
+                        p = Path(m.replace("\\\\", "\\"))
+                        if p not in libs:
+                            libs.append(p)
+        except Exception:
+            pass
+
+        for fallback in (
+            r"C:\Steam", r"C:\Program Files (x86)\Steam", r"C:\Program Files\Steam",
+            r"D:\Steam", r"D:\SteamLibrary", r"E:\Steam", r"E:\SteamLibrary", r"F:\SteamLibrary",
+        ):
+            p = Path(fallback)
+            if p.exists() and p not in libs:
+                libs.append(p)
+
+        for lib in libs:
+            csgo_dir = lib / "steamapps" / "common" / "Counter-Strike Global Offensive" / "game" / "csgo"
+            cs2_exe = lib / "steamapps" / "common" / "Counter-Strike Global Offensive" / "game" / "bin" / "win64" / "cs2.exe"
+            if csgo_dir.exists():
+                steam_exe = Path(steam_dir) / "steam.exe" if steam_dir else Path("")
+                return {
+                    "steam_exe": str(steam_exe) if steam_exe.exists() else "",
+                    "cs2_exe": str(cs2_exe) if cs2_exe.exists() else "",
+                    "csgo_dir": str(csgo_dir),
+                    "cfg_dir": str(csgo_dir / "cfg"),
+                }
+        return {"steam_exe": "", "cs2_exe": "", "csgo_dir": "", "cfg_dir": ""}
+
+    @staticmethod
     def find_cs2_cfg_dirs() -> List[str]:
-        candidates = [
-            r"C:\Program Files (x86)\Steam",
-            r"C:\Program Files\Steam",
-            r"D:\Steam",
-            r"D:\SteamLibrary",
-            r"E:\Steam",
-            r"E:\SteamLibrary",
-            r"F:\Steam",
-            r"F:\SteamLibrary",
-        ]
-        found = []
-        for root in candidates:
-            cfg_dir = Path(root) / "steamapps" / "common" / "Counter-Strike Global Offensive" / "game" / "csgo" / "cfg"
-            if cfg_dir.exists() and cfg_dir.is_dir():
-                found.append(str(cfg_dir))
-        return found
+        info = CS2SyncBridge.find_steam_and_cs2()
+        if info.get("cfg_dir") and Path(info["cfg_dir"]).exists():
+            return [info["cfg_dir"]]
+        return []
+
+    def is_cs2_running(self) -> bool:
+        import subprocess
+        try:
+            out = subprocess.check_output(["tasklist", "/FI", "IMAGENAME eq cs2.exe"], text=True, stderr=subprocess.DEVNULL, timeout=3)
+            return "cs2.exe" in out.lower()
+        except Exception:
+            return False
+
+    def launch_cs2_with_netcon(self) -> Dict[str, Any]:
+        import subprocess
+        info = self.find_steam_and_cs2()
+        steam_exe = info.get("steam_exe")
+        cs2_exe = info.get("cs2_exe")
+        if steam_exe:
+            cmd = [
+                steam_exe, "-applaunch", "730",
+                "-netconport", str(self.netcon_port),
+                "-windowed", "-w", "1280", "-h", "720",
+                "-novid", "-insecure",
+            ]
+            subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return {"ok": True, "via": "steam", "cmd": " ".join(cmd)}
+        if cs2_exe:
+            cmd = [
+                cs2_exe, "-steam",
+                "-netconport", str(self.netcon_port),
+                "-windowed", "-w", "1280", "-h", "720",
+                "-novid", "-insecure",
+            ]
+            subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return {"ok": True, "via": "cs2_exe", "cmd": " ".join(cmd)}
+        return {"ok": False, "error": "未能自动找到 Steam 或 cs2.exe"}
+
+    def stage_demo_for_playdemo(self, demo_path: str) -> str:
+        """Link or copy demo into game/csgo/_scout_rec.dem so playdemo works even with Chinese paths."""
+        import shutil
+        src = Path(demo_path)
+        info = self.find_steam_and_cs2()
+        csgo_dir = info.get("csgo_dir")
+        if not csgo_dir or not src.exists():
+            return str(src).replace("\\", "/")
+        dst = Path(csgo_dir) / "_scout_rec.dem"
+        try:
+            if dst.exists():
+                dst.unlink()
+            try:
+                os.link(src, dst)
+            except OSError:
+                shutil.copy2(src, dst)
+            return "_scout_rec"
+        except Exception:
+            return str(src).replace("\\", "/")
 
     def install_gsi_cfg(self, target_cfg_dir: Optional[str] = None) -> Dict[str, Any]:
         if target_cfg_dir:

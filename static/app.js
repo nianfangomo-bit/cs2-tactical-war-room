@@ -1604,6 +1604,7 @@
       });
     };
 
+    let lastRecordOutputPath = '';
     const pollRecordStatus = async () => {
       try {
         const res = await fetch('/api/tactics/record-status');
@@ -1611,14 +1612,17 @@
         $('recStateText').textContent = st.running
           ? `录制中 (${st.current}/${st.total})`
           : (st.error ? '录制失败' : (st.done ? '录制完成' : (st.ffmpeg_path ? 'FFmpeg 就绪' : '未找到 FFmpeg')));
-        $('recProgressText').textContent = st.current_label || (st.ffmpeg_path ? `FFmpeg: ${st.ffmpeg_path}` : '请安装 FFmpeg');
+        $('recProgressText').textContent = st.current_label || (st.ffmpeg_path ? '已就绪，点击开始即可自动出片' : '请安装 FFmpeg');
         $('btnStopBatchRecord').classList.toggle('hidden', !st.running);
         if (st.error) {
           $('recResultMsg').textContent = st.error;
           $('recResultMsg').classList.add('err');
+          $('btnOpenRecordDir').classList.add('hidden');
         } else if (st.merged_video) {
+          lastRecordOutputPath = st.merged_video;
           $('recResultMsg').classList.remove('err');
-          $('recResultMsg').textContent = `合集已生成: ${st.merged_video}`;
+          $('recResultMsg').textContent = `已生成: ${st.merged_video}`;
+          $('btnOpenRecordDir').classList.remove('hidden');
         }
         if (!st.running && recPollTimer) {
           clearInterval(recPollTimer);
@@ -1626,6 +1630,15 @@
         }
       } catch (e) {}
     };
+
+    $('btnOpenRecordDir').addEventListener('click', async () => {
+      if (!lastRecordOutputPath) return;
+      await fetch('/api/tactics/open-dir', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: lastRecordOutputPath }),
+      });
+    });
 
     $('btnOpenRecordModal').addEventListener('click', () => {
       $('recordModal').classList.remove('hidden');
@@ -1650,14 +1663,19 @@
         $('recResultMsg').classList.add('err');
         return;
       }
-      $('recResultMsg').textContent = '正在启动 FFmpeg 批量录制...';
+      const recordMode = $('recModeSelect').value;
+      $('recResultMsg').textContent = recordMode === 'cs2' ? '正在启动自动录制（如未开 CS2 将自动拉起）...' : '正在极速渲染 2D 战术视频...';
       $('recResultMsg').classList.remove('err');
+      $('btnOpenRecordDir').classList.add('hidden');
       const res = await fetch('/api/tactics/record-start', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           map_name: demo.map_name,
           round_num: r.round,
+          demo_id: demo.id,
+          demo_filepath: demo.filepath,
+          record_mode: recordMode,
           clips,
           timescale,
         }),
