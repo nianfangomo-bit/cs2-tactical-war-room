@@ -28,6 +28,7 @@
     routeScope: 'pistol',   // pistol | eco | force | full | all
     routePlayerId: 'ALL',   // 'ALL' or specific steamid
     routeMaxSec: 18,
+    routePlaying: false,
     roundListFilter: 'pistol',
 
     // CS2 Sync state
@@ -635,6 +636,10 @@
     if (mode === 'routes') {
       state.playing = false;
       updatePlayBtn();
+    } else {
+      state.routePlaying = false;
+      const rbtn = $('btnRoutePlay');
+      if (rbtn) rbtn.textContent = '▶ 同步起跑';
     }
     setTimeout(() => radar && radar.resize(), 20);
   }
@@ -717,6 +722,18 @@
         options: state.options,
       });
     } else if (state.viewMode === 'routes' && demo) {
+      if (state.routePlaying) {
+        state.routeMaxSec += dt * 1.4; // smooth real-time+ ghost race
+        if (state.routeMaxSec >= 25) {
+          state.routeMaxSec = 25;
+          state.routePlaying = false;
+          const rbtn = $('btnRoutePlay');
+          if (rbtn) rbtn.textContent = '▶ 同步起跑';
+        }
+        $('routeSecSlider').value = state.routeMaxSec.toFixed(1);
+        $('routeSecVal').textContent = state.routeMaxSec.toFixed(1);
+        $('hudClock').textContent = `${state.routeMaxSec.toFixed(1)}s`;
+      }
       const soloPlayer = state.routePlayerId !== 'ALL';
       radar.renderRouteOverlay({
         mapName: demo.map_name,
@@ -823,9 +840,21 @@
       renderPlayersPanel();
       updateHud();
     });
+    $('btnRoutePlay').addEventListener('click', () => {
+      if (!state.routePlaying && state.routeMaxSec >= 24.5) {
+        state.routeMaxSec = 0;
+        $('routeSecSlider').value = '0';
+        $('routeSecVal').textContent = '0.0';
+      }
+      state.routePlaying = !state.routePlaying;
+      $('btnRoutePlay').textContent = state.routePlaying ? '⏸ 暂停起跑' : '▶ 同步起跑';
+    });
     $('routeSecSlider').addEventListener('input', (e) => {
+      state.routePlaying = false;
+      $('btnRoutePlay').textContent = '▶ 同步起跑';
       state.routeMaxSec = Number(e.target.value);
-      $('routeSecVal').textContent = state.routeMaxSec;
+      $('routeSecVal').textContent = state.routeMaxSec.toFixed(1);
+      $('hudClock').textContent = `${state.routeMaxSec.toFixed(1)}s`;
     });
     $('btnClearFocus').addEventListener('click', () => {
       state.routePlayerId = 'ALL';

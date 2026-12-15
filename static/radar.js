@@ -473,7 +473,29 @@ class TacticalRadar {
     const soloPalette = ['#fbbf24', '#38bdf8', '#fb7185', '#4ade80', '#c084fc', '#f97316', '#2dd4bf', '#facc15'];
 
     paths.forEach((item, idx) => {
-      const pts = item.points.filter((pt) => pt[3] <= maxSec);
+      const raw = item.points || [];
+      if (raw.length < 2) return;
+
+      // Collect points up to maxSec + smooth interpolated head point at exact maxSec
+      const pts = [];
+      for (let i = 0; i < raw.length; i++) {
+        if (raw[i][3] <= maxSec) {
+          pts.push(raw[i]);
+        } else {
+          if (i > 0 && raw[i - 1][3] < maxSec) {
+            const p0 = raw[i - 1];
+            const p1 = raw[i];
+            const ratio = (maxSec - p0[3]) / Math.max(0.001, p1[3] - p0[3]);
+            pts.push([
+              p0[0] + (p1[0] - p0[0]) * ratio,
+              p0[1] + (p1[1] - p0[1]) * ratio,
+              p0[2] + (p1[2] - p0[2]) * ratio,
+              maxSec,
+            ]);
+          }
+          break;
+        }
+      }
       if (pts.length < 2) return;
 
       const isFocus = focusSteamId && item.steamid === focusSteamId;
