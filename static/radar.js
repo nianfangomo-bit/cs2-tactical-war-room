@@ -1,0 +1,552 @@
+class TacticalRadar {
+  constructor(canvas, onPlayerClick) {
+    this.canvas = canvas;
+    this.ctx = canvas.getContext('2d');
+    this.onPlayerClick = onPlayerClick;
+
+    this.mapData = {};
+    this.images = {};
+    this.currentMap = null;
+    this.levelMode = 'auto'; // auto | upper | lower
+
+    this.viewRect = { x: 0, y: 0, size: 512 };
+    this.lastRenderedPlayers = [];
+
+    this._bindEvents();
+    this.resize();
+  }
+
+  async loadMapMetadata() {
+    const res = await fetch('/maps/map-data.json');
+    this.mapData = await res.json();
+  }
+
+  _bindEvents() {
+    window.addEventListener('resize', () => this.resize());
+    this.canvas.addEventListener('click', (e) => {
+      if (!this.lastRenderedPlayers.length || !this.onPlayerClick) return;
+      const rect = this.canvas.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+
+      let best = null;
+      let bestDist = 22;
+      for (const p of this.lastRenderedPlayers) {
+        const d = Math.hypot(mx - p.sx, my - p.sy);
+        if (d < bestDist) {
+          bestDist = d;
+          best = p;
+        }
+      }
+      if (best) {
+        this.onPlayerClick(best);
+      }
+    });
+  }
+
+  resize() {
+    const parent = this.canvas.parentElement;
+    if (!parent) return;
+    const w = parent.clientWidth || 600;
+    const h = parent.clientHeight || 600;
+    const dpr = window.devicePixelRatio || 1;
+    this.canvas.width = Math.floor(w * dpr);
+    this.canvas.height = Math.floor(h * dpr);
+    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    const padTop = 14;
+    const padBottom = 86; // leave clean breathing room for floating cinema timeline dock
+    const size = Math.max(100, Math.min(w - 28, h - padTop - padBottom));
+    this.viewRect = {
+      x: (w - size) / 2,
+      y: padTop + (h - padTop - padBottom - size) / 2,
+      size,
+      w,
+      h,
+    };
+  }
+
+  _getImage(key) {
+    if (this.images[key]) return this.images[key];
+    const img = new Image();
+    img.src = `/maps/${key}.png`;
+    img.loaded = false;
+    img.failed = false;
+    img.onload = () => { img.loaded = true; };
+    img.onerror = () => { img.failed = true; };
+    this.images[key] = img;
+    return img;
+  }
+
+  worldToScreen(wx, wy, mapName) {
+    const cfg = this.mapData[mapName];
+    if (!cfg) return null;
+    const rx = (wx - cfg.pos_x) / cfg.scale;
+    const ry = (cfg.pos_y - wy) / cfg.scale;
+    const sx = this.viewRect.x + (rx / 1024) * this.viewRect.size;
+    const sy = this.viewRect.y + (ry / 1024) * this.viewRect.size;
+    return { sx, sy };
+  }
+
+  _chooseMapImage(mapName, focusZ) {
+    const cfg = this.mapData[mapName];
+    const hasLower = cfg && cfg.lower_level_max_units > -100000;
+    let useLower = false;
+    if (hasLower) {
+      if (this.levelMode === 'lower') useLower = true;
+      else if (this.levelMode === 'auto' && focusZ !== null && focusZ !== undefined) {
+        useLower = focusZ <= cfg.lower_level_max_units;
+      }
+    }
+    const primary = this._getImage(useLower ? `${mapName}_lower` : mapName);
+    if (primary.failed) return this._getImage(mapName);
+    return primary;
+  }
+
+  _drawMapBackground(mapName, focusZ) {
+    const ctx = this.ctx;
+    const { w, h, x, y, size } = this.viewRect;
+    ctx.clearRect(0, 0, w, h);
+
+    // Subtle holographic tactical grid
+    ctx.save();
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.045)';
+    ctx.lineWidth = 1;
+    const step = 36;
+    for (let gx = 0; gx < w; gx += step) {
+      ctx.beginPath(); ctx.moveTo(gx, 0); ctx.lineTo(gx, h); ctx.stroke();
+    }
+    for (let gy = 0; gy < h; gy += step) {
+      ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(w, gy); ctx.stroke();
+    }
+    ctx.restore();
+
+    if (!mapName) return false;
+    const img = this._chooseMapImage(mapName, focusZ);
+    if (img && img.loaded) {
+      ctx.drawImage(img, x, y, size, size);
+      return true;
+    }
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '13px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(`正在加载地图 ${mapName}...`, w / 2, h / 2);
+    return false;
+  }
+
+  static lerpAngleDeg(a, b, t) {
+    let diff = ((b - a + 540) % 360) - 180;
+    return a + diff * t;
+  }
+
+  renderReplay(state) {
+    const { demo, round, currentTick, focusSteamId, options } = state;
+    if (!demo || !round) {
+      this._drawMapBackground(null, null);
+      this.lastRenderedPlayers = [];
+      return;
+    }
+
+    const frames = round.frames || [];
+    if (!frames.length) return;
+
+    // Binary search for bracketing frames
+    let lo = 0;
+    let hi = frames.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (frames[mid][0] <= currentTick) lo = mid;
+      else hi = mid - 1;
+    }
+    const f0 = frames[lo];
+    const f1 = frames[Math.min(lo + 1, frames.length - 1)];
+    const span = Math.max(1, f1[0] - f0[0]);
+    const alpha = f1[0] === f0[0] ? 0 : Math.max(0, Math.min(1, (currentTick - f0[0]) / span));
+
+    // Build player lookup by slot
+    const pMeta = {};
+    for (const p of round.players) pMeta[p.slot] = p;
+
+    const f1Map = new Map();
+    for (const row of f1[1]) f1Map.set(row[0], row);
+
+    // Determine focus player's Z for auto lower-level switching
+    let focusZ = null;
+    const interpPlayers = [];
+    for (const r0 of f0[1]) {
+      const slot = r0[0];
+      const meta = pMeta[slot];
+      if (!meta) continue;
+      const r1 = f1Map.get(slot) || r0;
+      const alive = r0[6] === 1;
+      const x = alive ? r0[1] + (r1[1] - r0[1]) * alpha : r0[1];
+      const y = alive ? r0[2] + (r1[2] - r0[2]) * alpha : r0[2];
+      const z = alive ? r0[3] + (r1[3] - r0[3]) * alpha : r0[3];
+      const yaw = alive ? TacticalRadar.lerpAngleDeg(r0[4], r1[4], alpha) : r0[4];
+
+      if (focusSteamId && meta.steamid === focusSteamId) {
+        focusZ = z;
+      }
+
+      interpPlayers.push({
+        slot,
+        steamid: meta.steamid,
+        name: meta.name,
+        team: meta.team,
+        x, y, z, yaw,
+        hp: r0[5],
+        alive,
+        weapon: r0[7],
+        walk: r0[8] === 1,
+        defuser: r0[9] === 1,
+        armor: r0[10],
+      });
+    }
+
+    const mapName = demo.map_name;
+    this._drawMapBackground(mapName, focusZ);
+    const ctx = this.ctx;
+
+    // 1. Recent movement trails (last ~4.5s)
+    if (options.showTrail) {
+      const trailStartTick = currentTick - 64 * 4.5;
+      const trailBySlot = new Map();
+      for (let i = Math.max(0, lo - 75); i <= lo; i++) {
+        const fr = frames[i];
+        if (fr[0] < trailStartTick) continue;
+        for (const pr of fr[1]) {
+          if (pr[6] !== 1) continue;
+          let arr = trailBySlot.get(pr[0]);
+          if (!arr) {
+            arr = [];
+            trailBySlot.set(pr[0], arr);
+          }
+          arr.push(pr);
+        }
+      }
+      for (const [slot, pts] of trailBySlot.entries()) {
+        if (pts.length < 2) continue;
+        const meta = pMeta[slot];
+        if (!meta) continue;
+        const isFocus = focusSteamId && meta.steamid === focusSteamId;
+        ctx.save();
+        ctx.beginPath();
+        let started = false;
+        for (const pt of pts) {
+          const sp = this.worldToScreen(pt[1], pt[2], mapName);
+          if (!sp) continue;
+          if (!started) {
+            ctx.moveTo(sp.sx, sp.sy);
+            started = true;
+          } else {
+            ctx.lineTo(sp.sx, sp.sy);
+          }
+        }
+        ctx.strokeStyle = isFocus
+          ? 'rgba(251, 191, 36, 0.92)'
+          : meta.team === 'CT'
+            ? 'rgba(59, 130, 246, 0.42)'
+            : 'rgba(245, 158, 11, 0.42)';
+        ctx.lineWidth = isFocus ? 3 : 1.7;
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    // 2. Active grenades
+    if (options.showNades && round.grenades) {
+      for (const g of round.grenades) {
+        if (currentTick < g.tick || currentTick > g.end_tick) continue;
+        const sp = this.worldToScreen(g.x, g.y, mapName);
+        if (!sp) continue;
+        const progress = (currentTick - g.tick) / Math.max(1, g.end_tick - g.tick);
+        ctx.save();
+        if (g.kind === 'smoke') {
+          const radius = (this.viewRect.size / 1024) * 34;
+          const fade = progress > 0.85 ? (1 - progress) / 0.15 : 1;
+          ctx.fillStyle = `rgba(203, 213, 225, ${0.58 * fade})`;
+          ctx.strokeStyle = `rgba(248, 250, 252, ${0.85 * fade})`;
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.arc(sp.sx, sp.sy, radius, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        } else if (g.kind === 'molotov') {
+          const radius = (this.viewRect.size / 1024) * 30;
+          ctx.fillStyle = 'rgba(239, 68, 68, 0.35)';
+          ctx.strokeStyle = 'rgba(249, 115, 22, 0.9)';
+          ctx.lineWidth = 1.8;
+          ctx.beginPath();
+          ctx.arc(sp.sx, sp.sy, radius, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        } else if (g.kind === 'flash') {
+          const radius = (this.viewRect.size / 1024) * (14 + progress * 24);
+          ctx.fillStyle = `rgba(255, 255, 255, ${0.85 * (1 - progress)})`;
+          ctx.beginPath();
+          ctx.arc(sp.sx, sp.sy, radius, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (g.kind === 'he') {
+          const radius = (this.viewRect.size / 1024) * (12 + progress * 28);
+          ctx.strokeStyle = `rgba(244, 63, 94, ${0.9 * (1 - progress)})`;
+          ctx.lineWidth = 2.5;
+          ctx.beginPath();
+          ctx.arc(sp.sx, sp.sy, radius, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+    }
+
+    // 3. Bomb planted marker
+    if (round.bomb) {
+      const planted = round.bomb.find((b) => b.type === 'planted' && currentTick >= b.tick);
+      const defused = round.bomb.find((b) => b.type === 'defused' && currentTick >= b.tick);
+      if (planted && !defused) {
+        const sp = this.worldToScreen(planted.x, planted.y, mapName);
+        if (sp) {
+          const pulse = 1 + 0.3 * Math.sin(currentTick * 0.12);
+          ctx.save();
+          ctx.strokeStyle = '#ef4444';
+          ctx.fillStyle = 'rgba(239, 68, 68, 0.25)';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(sp.sx, sp.sy, 11 * pulse, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = '#fef08a';
+          ctx.font = 'bold 10px sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText('C4', sp.sx, sp.sy + 3.5);
+          ctx.restore();
+        }
+      }
+    }
+
+    // 4. Recent kill lines (within 2.5 seconds after kill)
+    if (round.kills) {
+      for (const k of round.kills) {
+        if (currentTick >= k.tick && currentTick <= k.tick + 64 * 2.5) {
+          const p1 = this.worldToScreen(k.ax, k.ay, mapName);
+          const p2 = this.worldToScreen(k.vx, k.vy, mapName);
+          if (p1 && p2) {
+            const fade = 1 - (currentTick - k.tick) / (64 * 2.5);
+            ctx.save();
+            ctx.strokeStyle = k.headshot
+              ? `rgba(244, 63, 94, ${0.95 * fade})`
+              : `rgba(251, 146, 60, ${0.85 * fade})`;
+            ctx.lineWidth = k.headshot ? 2.4 : 1.6;
+            ctx.setLineDash([5, 4]);
+            ctx.beginPath();
+            ctx.moveTo(p1.sx, p1.sy);
+            ctx.lineTo(p2.sx, p2.sy);
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
+      }
+    }
+
+    // 5. Players (dead crosses first, then alive players on top)
+    this.lastRenderedPlayers = [];
+    const sortedPlayers = [...interpPlayers].sort((a, b) => Number(a.alive) - Number(b.alive));
+
+    for (const p of sortedPlayers) {
+      const sp = this.worldToScreen(p.x, p.y, mapName);
+      if (!sp) continue;
+
+      const isFocus = focusSteamId && p.steamid === focusSteamId;
+      const color = p.team === 'CT' ? '#3b82f6' : '#f59e0b';
+
+      if (!p.alive) {
+        ctx.save();
+        ctx.strokeStyle = p.team === 'CT' ? 'rgba(59, 130, 246, 0.55)' : 'rgba(245, 158, 11, 0.55)';
+        ctx.lineWidth = 2;
+        const r = 4.5;
+        ctx.beginPath();
+        ctx.moveTo(sp.sx - r, sp.sy - r);
+        ctx.lineTo(sp.sx + r, sp.sy + r);
+        ctx.moveTo(sp.sx + r, sp.sy - r);
+        ctx.lineTo(sp.sx - r, sp.sy + r);
+        ctx.stroke();
+        ctx.restore();
+        continue;
+      }
+
+      this.lastRenderedPlayers.push({ ...p, sx: sp.sx, sy: sp.sy });
+
+      // FOV cone (note: in CS2 radar, world +Y is screen -Y, so screen angle = -yaw)
+      if (options.showFov) {
+        const rad = (-p.yaw * Math.PI) / 180;
+        const fovLen = isFocus ? 78 : 42;
+        const halfSpread = isFocus ? 0.34 : 0.30;
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(sp.sx, sp.sy);
+        ctx.arc(sp.sx, sp.sy, fovLen, rad - halfSpread, rad + halfSpread);
+        ctx.closePath();
+        ctx.fillStyle = isFocus
+          ? 'rgba(251, 191, 36, 0.30)'
+          : p.team === 'CT'
+            ? 'rgba(59, 130, 246, 0.18)'
+            : 'rgba(245, 158, 11, 0.18)';
+        ctx.fill();
+
+        // Center aim line for focused player
+        if (isFocus) {
+          ctx.beginPath();
+          ctx.moveTo(sp.sx, sp.sy);
+          ctx.lineTo(sp.sx + Math.cos(rad) * (fovLen + 26), sp.sy + Math.sin(rad) * (fovLen + 26));
+          ctx.strokeStyle = 'rgba(251, 191, 36, 0.9)';
+          ctx.lineWidth = 1.6;
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      // Focus halo
+      const radius = isFocus ? 8.5 : 7;
+      if (isFocus) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(sp.sx, sp.sy, radius + 4.5, 0, Math.PI * 2);
+        ctx.strokeStyle = '#fbbf24';
+        ctx.lineWidth = 2.2;
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Player body circle + HP arc ring
+      ctx.save();
+      ctx.shadowColor = isFocus ? 'rgba(251, 191, 36, 0.55)' : 'rgba(0, 0, 0, 0.6)';
+      ctx.shadowBlur = isFocus ? 10 : 5;
+      ctx.beginPath();
+      ctx.arc(sp.sx, sp.sy, radius, 0, Math.PI * 2);
+      ctx.fillStyle = color;
+      ctx.fill();
+      ctx.shadowBlur = 0;
+      ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      // HP ring arc
+      const hpRatio = Math.max(0, Math.min(1, p.hp / 100));
+      if (hpRatio > 0) {
+        ctx.beginPath();
+        ctx.arc(sp.sx, sp.sy, radius + 0.5, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * hpRatio);
+        ctx.strokeStyle = hpRatio > 0.35 ? '#ffffff' : '#f43f5e';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
+
+      // Aim direction nose tick
+      const rad = (-p.yaw * Math.PI) / 180;
+      ctx.beginPath();
+      ctx.moveTo(sp.sx + Math.cos(rad) * (radius - 1), sp.sy + Math.sin(rad) * (radius - 1));
+      ctx.lineTo(sp.sx + Math.cos(rad) * (radius + 5), sp.sy + Math.sin(rad) * (radius + 5));
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      // Name label
+      if (options.showNames || isFocus) {
+        const label = p.name.length > 10 ? p.name.slice(0, 10) + '…' : p.name;
+        ctx.font = isFocus ? 'bold 11px sans-serif' : '10px sans-serif';
+        ctx.textAlign = 'center';
+        const tw = ctx.measureText(label).width;
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+        ctx.fillRect(sp.sx - tw / 2 - 4, sp.sy - radius - 17, tw + 8, 14);
+        ctx.fillStyle = isFocus ? '#fde047' : '#f8fafc';
+        ctx.fillText(label, sp.sx, sp.sy - radius - 6);
+      }
+      ctx.restore();
+    }
+  }
+
+  renderRouteOverlay(state) {
+    const { mapName, paths, maxSec, focusSteamId, soloPlayer } = state;
+    this.lastRenderedPlayers = [];
+    this._drawMapBackground(mapName, null);
+    if (!mapName || !paths || !paths.length) return;
+
+    const ctx = this.ctx;
+    const soloPalette = ['#fbbf24', '#38bdf8', '#fb7185', '#4ade80', '#c084fc', '#f97316', '#2dd4bf', '#facc15'];
+
+    paths.forEach((item, idx) => {
+      const pts = item.points.filter((pt) => pt[3] <= maxSec);
+      if (pts.length < 2) return;
+
+      const isFocus = focusSteamId && item.steamid === focusSteamId;
+      const baseColor = item.team === 'CT' ? '59, 130, 246' : '245, 158, 11';
+      const alpha = soloPlayer ? 0.9 : (focusSteamId ? (isFocus ? 0.92 : 0.12) : 0.55);
+      const strokeColor = soloPlayer
+        ? soloPalette[idx % soloPalette.length]
+        : (isFocus ? `rgba(251, 191, 36, ${alpha})` : `rgba(${baseColor}, ${alpha})`);
+
+      ctx.save();
+      ctx.beginPath();
+      let started = false;
+      let lastSp = null;
+      let prevSp = null;
+      for (const pt of pts) {
+        const sp = this.worldToScreen(pt[0], pt[1], mapName);
+        if (!sp) continue;
+        if (!started) {
+          ctx.moveTo(sp.sx, sp.sy);
+          started = true;
+        } else {
+          ctx.lineTo(sp.sx, sp.sy);
+        }
+        prevSp = lastSp;
+        lastSp = sp;
+      }
+
+      ctx.strokeStyle = strokeColor;
+      ctx.lineWidth = (soloPlayer || isFocus) ? 3.0 : 2.1;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      if (soloPlayer || isFocus) {
+        ctx.shadowColor = strokeColor;
+        ctx.shadowBlur = 8;
+      }
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+
+      // Draw endpoint dot + direction arrow (+ round badge in solo player mode)
+      if (lastSp) {
+        const endColor = soloPlayer ? strokeColor : (isFocus ? '#fbbf24' : `rgba(${baseColor}, ${Math.min(1, alpha + 0.35)})`);
+        ctx.fillStyle = endColor;
+        ctx.beginPath();
+        ctx.arc(lastSp.sx, lastSp.sy, (soloPlayer || isFocus) ? 4.5 : 3.2, 0, Math.PI * 2);
+        ctx.fill();
+
+        if (prevSp) {
+          const ang = Math.atan2(lastSp.sy - prevSp.sy, lastSp.sx - prevSp.sx);
+          const len = 7.5;
+          ctx.beginPath();
+          ctx.moveTo(lastSp.sx, lastSp.sy);
+          ctx.lineTo(lastSp.sx - len * Math.cos(ang - 0.45), lastSp.sy - len * Math.sin(ang - 0.45));
+          ctx.moveTo(lastSp.sx, lastSp.sy);
+          ctx.lineTo(lastSp.sx - len * Math.cos(ang + 0.45), lastSp.sy - len * Math.sin(ang + 0.45));
+          ctx.strokeStyle = endColor;
+          ctx.lineWidth = 1.9;
+          ctx.stroke();
+        }
+
+        if (soloPlayer) {
+          const tag = `R${item.round}${item.econLabel ? '·' + item.econLabel : ''}`;
+          ctx.font = 'bold 10px sans-serif';
+          ctx.textAlign = 'center';
+          const tw = ctx.measureText(tag).width;
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.84)';
+          ctx.fillRect(lastSp.sx - tw / 2 - 4, lastSp.sy - 19, tw + 8, 14);
+          ctx.fillStyle = strokeColor;
+          ctx.fillText(tag, lastSp.sx, lastSp.sy - 8);
+        }
+      }
+      ctx.restore();
+    });
+  }
+}
+
+window.TacticalRadar = TacticalRadar;

@@ -1,0 +1,377 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CS2 TACTICAL WAR ROOM · 手枪局与路线复盘台</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- Top Broadcast Command Bar -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-badge">
+        <span class="badge-dot"></span>CS2
+      </div>
+      <div>
+        <div class="brand-title">TACTICAL WAR ROOM</div>
+        <div class="brand-sub">路线依赖叠加 · 经济局走位 · CS2 第一视角按需同步</div>
+      </div>
+    </div>
+
+    <!-- Center Broadcast Scoreboard -->
+    <div class="scoreboard-pill" id="scoreboardPill">
+      <div class="sb-side sb-ct">
+        <span class="sb-tag">CT</span>
+        <span class="sb-econ" id="sbCtEcon">-</span>
+        <span class="sb-score" id="sbCtScore">0</span>
+      </div>
+      <div class="sb-center">
+        <div class="sb-map" id="hudMapName">NO MAP</div>
+        <div class="sb-round-row">
+          <span id="hudRoundInfo">R-</span>
+          <span class="sb-sep">·</span>
+          <span class="sb-clock" id="hudClock">0.0s</span>
+        </div>
+      </div>
+      <div class="sb-side sb-t">
+        <span class="sb-score" id="sbTScore">0</span>
+        <span class="sb-econ" id="sbTEcon">-</span>
+        <span class="sb-tag">T</span>
+      </div>
+    </div>
+
+    <!-- Right: CS2 Sync Switcher -->
+    <div class="sync-bar">
+      <div class="segmented" id="syncModeGroup">
+        <button class="seg-btn active" data-mode="off" title="纯网页 2D 复盘，不与 CS2 交互">纯 2D</button>
+        <button class="seg-btn" data-mode="web_to_cs" title="网页控制 CS2 跳帧、切视角、慢放">控 CS2</button>
+        <button class="seg-btn" data-mode="cs_to_web" title="网页跟随 CS2 当前观战选手与回合">跟 CS2</button>
+        <button class="seg-btn" data-mode="both" title="网页与 CS2 客户端双向实时联动">双向</button>
+      </div>
+      <button class="btn btn-glass btn-sm" id="btnHudMode" title="隐藏侧栏，只留紧凑 2D 小地图（方便贴在 CS2 角落或 OBS 叠画中画）">
+        同屏小地图
+      </button>
+      <button class="btn btn-glass btn-sm" id="btnCs2Setup">
+        <span class="status-dot" id="cs2StatusDot"></span>
+        CS2 联动
+      </button>
+    </div>
+  </header>
+
+  <!-- Main 3-Zone War Room -->
+  <main class="workspace">
+    <!-- Left Rail: Matches & Economy Rounds -->
+    <aside class="panel left-panel">
+      <section class="card card-compact">
+        <div class="card-head">
+          <h3>载入 Demo</h3>
+          <button class="btn btn-xs btn-primary" id="btnScanLocal">本机快选</button>
+        </div>
+        <div class="dropzone" id="dropzone">
+          <input type="file" id="fileInput" accept=".dem" multiple hidden />
+          <div class="drop-title">拖入或点击选择 .dem</div>
+          <div class="drop-sub">支持多场同图叠加看路线依赖</div>
+        </div>
+        <div class="status-msg" id="parseStatus"></div>
+      </section>
+
+      <section class="card card-compact">
+        <div class="card-head">
+          <h3>已载入场次 <span class="count-chip" id="demoCount">0</span></h3>
+          <span class="hint">勾选叠加</span>
+        </div>
+        <div class="list-box demo-list-box" id="demoList">
+          <div class="empty-tip">点击「本机快选」载入 Demo</div>
+        </div>
+      </section>
+
+      <section class="card flex-grow">
+        <div class="card-head">
+          <h3>回合与经济</h3>
+          <select id="roundFilterSelect" class="select-sm" title="按经济/类型筛选回合">
+            <option value="pistol">仅手枪局</option>
+            <option value="all">全部回合</option>
+            <option value="eco">含 ECO 局</option>
+            <option value="force">含强起/半起</option>
+            <option value="full">含长枪局</option>
+          </select>
+        </div>
+        <div class="list-box round-list" id="roundList">
+          <div class="empty-tip">载入 Demo 后显示回合</div>
+        </div>
+      </section>
+    </aside>
+
+    <!-- Center Stage: Holographic Radar + Floating Controls -->
+    <section class="center-stage">
+      <!-- Floating Mode & Filter Ribbon -->
+      <div class="radar-toolbar">
+        <div class="segmented segmented-accent" id="viewModeGroup">
+          <button class="seg-btn active" data-view="replay">2D 战术回放</button>
+          <button class="seg-btn" data-view="routes">路线与经济叠加</button>
+        </div>
+
+        <div class="toolbar-opts" id="replayOpts">
+          <label class="opt-check"><input type="checkbox" id="optFov" checked /> 视野</label>
+          <label class="opt-check"><input type="checkbox" id="optNames" checked /> 名字</label>
+          <label class="opt-check"><input type="checkbox" id="optNades" checked /> 道具</label>
+          <label class="opt-check"><input type="checkbox" id="optTrail" checked /> 尾迹</label>
+          <select id="optLevel" class="select-sm" title="多层地图楼层">
+            <option value="auto">自动楼层</option>
+            <option value="upper">仅上层</option>
+            <option value="lower">仅下层</option>
+          </select>
+        </div>
+
+        <div class="toolbar-opts hidden" id="routeOpts">
+          <select id="routeTeamFilter" class="select-sm" title="筛选阵营">
+            <option value="ALL">全部阵营</option>
+            <option value="T">仅进攻方 (T)</option>
+            <option value="CT">仅防守方 (CT)</option>
+          </select>
+          <select id="routeScopeFilter" class="select-sm" title="按经济情况筛选走位">
+            <option value="pistol">手枪局 (R1/R13)</option>
+            <option value="eco">ECO 局 (&lt;$1.6k)</option>
+            <option value="force">强起/半起 ($1.6k~$3.6k)</option>
+            <option value="full">长枪局 (&ge;$3.6k)</option>
+            <option value="all">全部回合</option>
+          </select>
+          <select id="routePlayerFilter" class="select-sm select-player" title="只看单个选手的专属轨迹">
+            <option value="ALL">全部选手 (5v5)</option>
+          </select>
+          <label class="range-wrap">
+            <span>前 <strong id="routeSecVal">18</strong>s</span>
+            <input type="range" id="routeSecSlider" min="5" max="25" value="18" />
+          </label>
+        </div>
+      </div>
+
+      <!-- Holographic Radar Stage -->
+      <div class="radar-stage" id="radarStage">
+        <canvas id="radarCanvas"></canvas>
+
+        <!-- Floating Focus Pill & Exit HUD button -->
+        <div class="radar-hud-top" id="radarHudTop">
+          <span class="hud-pill hud-focus hidden" id="hudFocusPlayer">追踪: -</span>
+          <button class="btn btn-xs btn-primary hidden" id="btnExitHud">退出小地图模式</button>
+        </div>
+
+        <!-- Empty Welcome Overlay -->
+        <div class="radar-empty" id="radarEmpty">
+          <div class="radar-empty-box">
+            <div class="radar-empty-title">CS2 战术沙盘就绪</div>
+            <p>点击左上 <strong>「本机快选」</strong> 直接加载你的 Mirage / Ancient Demo，或将 <code>.dem</code> 拖入左侧。</p>
+            <p class="radar-empty-sub">支持按 <strong>单名选手 + 经济类型</strong> 叠加走位路线，也可一键开启 CS2 双向同步看对方第一视角瞄准。</p>
+          </div>
+        </div>
+
+        <!-- Floating Cinema Timeline Dock (overlays bottom of radar in replay mode) -->
+        <div class="timeline-dock" id="timelineBar">
+          <div class="timeline-controls">
+            <button class="btn btn-primary btn-sm" id="btnPlayPause" title="空格键播放/暂停">▶ 播放</button>
+            <button class="btn btn-glass btn-xs" id="btnBack3s" title="回退 3 秒">↺ -3s</button>
+            <button class="btn btn-glass btn-xs" id="btnResetStart" title="回到开局冻结结束">开局</button>
+
+            <div class="speed-group" id="speedGroup">
+              <button class="speed-btn" data-speed="0.25">0.25x</button>
+              <button class="speed-btn" data-speed="0.5">0.5x</button>
+              <button class="speed-btn active" data-speed="1">1x</button>
+              <button class="speed-btn" data-speed="2">2x</button>
+            </div>
+
+            <button class="btn btn-accent btn-xs hidden" id="btnPushToCs2" title="将当前时间点和选中选手同步给 CS2">
+              同步到 CS2
+            </button>
+
+            <div class="timeline-meta">
+              <span id="metaTick">Tick 0</span>
+              <span id="metaTime">0.0s / 0.0s</span>
+            </div>
+          </div>
+
+          <div class="scrubber-wrap">
+            <div class="timeline-markers" id="timelineMarkers"></div>
+            <input type="range" id="timelineSlider" min="0" max="100" value="0" step="1" />
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Right Rail: Broadcast Roster & Duel Slices -->
+    <aside class="panel right-panel">
+      <section class="card">
+        <div class="card-head">
+          <h3>选手视角 <span class="hint">点选追踪 / 切 POV</span></h3>
+          <button class="btn btn-xs btn-glass" id="btnClearFocus">重置</button>
+        </div>
+        <div class="players-split" id="playersPanel">
+          <div class="empty-tip">载入回合后显示 10 名选手</div>
+        </div>
+      </section>
+
+      <section class="card flex-grow">
+        <div class="tab-bar" id="rightBottomTabs">
+          <button class="tab-btn active" data-tab="kills">交火切片 (看瞄准)</button>
+          <button class="tab-btn" data-tab="utils">道具教学 &amp; 批量复制</button>
+        </div>
+
+        <div id="tabKills" class="list-box kill-list flex-grow">
+          <div class="empty-tip">本回合暂无击杀记录</div>
+        </div>
+
+        <div id="tabUtils" class="hidden" style="display:flex;flex-direction:column;min-height:0;flex:1;">
+          <div class="util-export-bar">
+            <button class="btn btn-xs btn-primary" id="btnOpenCfgModal">🎮 游戏内教学 (.cfg)</button>
+            <button class="btn btn-xs btn-accent" id="btnOpenRecordModal">🎬 FFmpeg 批量录视频</button>
+          </div>
+          <div class="list-box flex-grow" id="utilList">
+            <div class="empty-tip">本回合暂无投掷物记录</div>
+          </div>
+        </div>
+      </section>
+    </aside>
+  </main>
+
+  <!-- Modal: Local Demo Picker -->
+  <div class="modal-backdrop hidden" id="localDemoModal">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>本机 Demo 快选</h3>
+        <button class="btn btn-xs btn-glass" id="btnCloseLocalModal">关闭</button>
+      </div>
+      <div class="modal-body">
+        <div class="local-dir-row">
+          <input type="text" id="customDemoDir" class="input" placeholder="可选：输入自定义 Demo 文件夹路径，例如 D:\demo总计" />
+          <button class="btn btn-sm btn-primary" id="btnRefreshLocalDemos">扫描</button>
+        </div>
+        <div class="local-demo-list" id="localDemoList">正在扫描...</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: CS2 Connection Helper -->
+  <div class="modal-backdrop hidden" id="cs2Modal">
+    <div class="modal modal-lg">
+      <div class="modal-head">
+        <h3>CS2 客户端双向同步连接助手</h3>
+        <button class="btn btn-xs btn-glass" id="btnCloseCs2Modal">关闭</button>
+      </div>
+      <div class="modal-body">
+        <div class="sync-status-grid">
+          <div class="status-card">
+            <div class="sc-label">网页 → CS2 控制 (netcon)</div>
+            <div class="sc-val" id="modalNetconState">未连接</div>
+            <div class="sc-sub">端口: <input type="number" id="inputNetconPort" value="2121" class="input-inline" /></div>
+            <button class="btn btn-sm btn-primary" id="btnConnectNetcon">测试并连接 CS2</button>
+          </div>
+          <div class="status-card">
+            <div class="sc-label">CS2 → 网页状态 (GSI)</div>
+            <div class="sc-val" id="modalGsiState">未收到推送</div>
+            <div class="sc-sub" id="modalGsiDetail">打开 CS2 播放 Demo 后自动上线</div>
+            <button class="btn btn-sm btn-glass" id="btnInstallGsi">一键写入 CS2 cfg</button>
+          </div>
+        </div>
+
+        <div class="setup-steps">
+          <h4>首次配置只需 2 步（纯官方接口，无任何 VAC 风险）：</h4>
+          <ol>
+            <li>
+              在 Steam 右键 <strong>Counter-Strike 2 → 属性 → 启动选项</strong>，加入：
+              <div class="code-row">
+                <code id="launchOptCode">-netconport 2121</code>
+                <button class="btn btn-xs btn-glass" id="btnCopyLaunchOpt">复制</button>
+              </div>
+            </li>
+            <li>
+              点击上方 <strong>「一键写入 CS2 cfg」</strong>（或在下方手动填入 CS2 的 <code>game\csgo\cfg</code> 目录），然后启动 CS2 即可。
+              <div class="local-dir-row" style="margin-top:8px;">
+                <input type="text" id="inputCs2CfgDir" class="input" placeholder="CS2 的 game\csgo\cfg 目录（留空自动检测）" />
+                <button class="btn btn-xs btn-glass" id="btnInstallGsiCustom">写入到此目录</button>
+              </div>
+              <div class="status-msg" id="gsiInstallMsg"></div>
+            </li>
+          </ol>
+
+          <div class="playdemo-box">
+            <strong>快捷控制：</strong>
+            <button class="btn btn-sm btn-primary" id="btnCs2PlayCurrentDemo">让 CS2 加载当前 Demo (playdemo)</button>
+            <button class="btn btn-xs btn-glass" id="btnCs2Pause">暂停 CS2</button>
+            <button class="btn btn-xs btn-glass" id="btnCs2Resume">继续 CS2</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: In-Game Utility Trainer CFG -->
+  <div class="modal-backdrop hidden" id="cfgModal">
+    <div class="modal modal-lg">
+      <div class="modal-head">
+        <h3>🎮 游戏内交互式道具教学 (.cfg)</h3>
+        <button class="btn btn-xs btn-glass" id="btnCloseCfgModal">关闭</button>
+      </div>
+      <div class="modal-body">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <span>筛选阵营：</span>
+          <select id="cfgTeamSelect" class="select-sm">
+            <option value="ALL">双方全部道具</option>
+            <option value="T">仅进攻方 (T)</option>
+            <option value="CT">仅防守方 (CT)</option>
+          </select>
+          <button class="btn btn-sm btn-primary" id="btnWritePracticeCfg">一键写入 CS2 cfg 目录</button>
+          <button class="btn btn-sm btn-outline" id="btnCopyPracticeCfg">复制脚本</button>
+        </div>
+        <div class="status-msg" id="cfgStatusMsg"></div>
+        <div style="font-size:12px;color:#475569;line-height:1.6;">
+          游戏内进本地跑图服（如 <code>map de_mirage</code>）后输入 <code>exec cs2_tactic_trainer</code>：<br />
+          按 <code>]</code> 下一颗道具 / <code>[</code> 上一颗 / <code>n</code> 重放上次道具——自动瞬移到精准站位、锁死瞄点、切出对应道具并提示站投/跳投/跑投！
+        </div>
+        <pre class="cfg-preview" id="cfgPreviewBox">正在生成...</pre>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: FFmpeg Batch Tactic Recorder -->
+  <div class="modal-backdrop hidden" id="recordModal">
+    <div class="modal modal-lg">
+      <div class="modal-head">
+        <h3>🎬 FFmpeg 批量录制战术教学视频 (.mp4)</h3>
+        <button class="btn btn-xs btn-glass" id="btnCloseRecordModal">关闭</button>
+      </div>
+      <div class="modal-body">
+        <div class="sync-status-grid">
+          <div class="status-card">
+            <div class="sc-label">录制范围</div>
+            <select id="recScopeSelect" class="select-sm">
+              <option value="utils_all">本回合全部道具 (烟/闪/火/雷)</option>
+              <option value="utils_t">仅 T 方道具</option>
+              <option value="utils_ct">仅 CT 方道具</option>
+              <option value="kills">本回合全部交火切片</option>
+            </select>
+            <div class="sc-sub">倍速:
+              <select id="recSpeedSelect" class="select-sm">
+                <option value="1">1.0x 原速</option>
+                <option value="0.5">0.5x 慢放看细节</option>
+              </select>
+            </div>
+          </div>
+          <div class="status-card">
+            <div class="sc-label">FFmpeg &amp; 录制状态</div>
+            <div class="sc-val" id="recStateText">就绪</div>
+            <div class="sc-sub" id="recProgressText">自动驱动 CS2 切视角录屏并压字幕拼接成合集</div>
+          </div>
+        </div>
+        <div class="local-dir-row">
+          <button class="btn btn-primary" id="btnStartBatchRecord">开始无人值守批量录制</button>
+          <button class="btn btn-outline hidden" id="btnStopBatchRecord">停止录制</button>
+        </div>
+        <div class="status-msg" id="recResultMsg"></div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/radar.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

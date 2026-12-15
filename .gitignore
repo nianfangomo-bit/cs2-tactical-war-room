@@ -1,0 +1,10 @@
+cache/
+uploads/
+exports/
+__pycache__/
+server/__pycache__/
+*.pyc
+*.dem
+*.mp4
+.DS_Store
+Thumbs.db

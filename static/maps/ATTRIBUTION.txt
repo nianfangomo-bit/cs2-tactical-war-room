@@ -1,0 +1,3 @@
+Map radar images and calibration data are sourced from the AWPy project data mirror.
+AWPy is distributed under the MIT License: https://github.com/pnxenopoulos/awpy
+Counter-Strike 2 and map artwork are trademarks/assets of Valve Corporation.

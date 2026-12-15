@@ -1,0 +1,1261 @@
+(() => {
+  const TICK_RATE = 64;
+
+  const state = {
+    demos: [],          // loaded demo objects
+    overlayDemoIds: new Set(),
+    activeDemoId: null,
+    activeRoundNum: null,
+    viewMode: 'replay', // 'replay' | 'routes'
+
+    // Replay state
+    playing: false,
+    speed: 1.0,
+    currentTick: 0,
+    focusSteamId: null,
+    lastFrameTs: 0,
+
+    // Display options
+    options: {
+      showFov: true,
+      showNames: true,
+      showNades: true,
+      showTrail: true,
+    },
+
+    // Route overlay options
+    routeTeam: 'ALL',
+    routeScope: 'pistol',   // pistol | eco | force | full | all
+    routePlayerId: 'ALL',   // 'ALL' or specific steamid
+    routeMaxSec: 18,
+    roundListFilter: 'pistol',
+
+    // CS2 Sync state
+    syncMode: 'off', // off | web_to_cs | cs_to_web | both
+    cs2Status: {
+      netcon_connected: false,
+      gsi_connected: false,
+      netcon_port: 2121,
+      gsi_state: {},
+    },
+  };
+
+  // DOM refs
+  const $ = (id) => document.getElementById(id);
+  const canvas = $('radarCanvas');
+  let radar = null;
+
+  function getActiveDemo() {
+    return state.demos.find((d) => d.id === state.activeDemoId) || null;
+  }
+
+  function getActiveRound() {
+    const demo = getActiveDemo();
+    if (!demo) return null;
+    return demo.rounds.find((r) => r.round === state.activeRoundNum) || demo.rounds[0] || null;
+  }
+
+  function setStatus(msg, isErr = false) {
+    const el = $('parseStatus');
+    el.textContent = msg;
+    el.classList.toggle('err', isErr);
+  }
+
+  // ---------- CS2 Sync Helpers ----------
+  function canControlCs2() {
+    return state.syncMode === 'web_to_cs' || state.syncMode === 'both';
+  }
+
+  function canFollowCs2() {
+    return state.syncMode === 'cs_to_web' || state.syncMode === 'both';
+  }
+
+  async function cs2Control(payload) {
+    if (!canControlCs2() && !payload.force) return;
+    try {
+      await fetch('/api/cs2/control', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+    } catch (e) {
+      console.warn('cs2Control failed:', e);
+    }
+  }
+
+  function updateSyncUI() {
+    document.querySelectorAll('#syncModeGroup .seg-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.mode === state.syncMode);
+    });
+
+    const dot = $('cs2StatusDot');
+    dot.classList.remove('ok', 'warn');
+    if (state.syncMode !== 'off') {
+      if (state.cs2Status.netcon_connected || state.cs2Status.gsi_connected) {
+        dot.classList.add('ok');
+      } else {
+        dot.classList.add('warn');
+      }
+    }
+
+    $('btnPushToCs2').classList.toggle('hidden', !canControlCs2());
+
+    // Modal status
+    $('modalNetconState').textContent = state.cs2Status.netcon_connected
+      ? '已连接'
+      : (state.cs2Status.netcon_error ? '连接失败' : '未连接');
+    $('modalNetconState').style.color = state.cs2Status.netcon_connected ? '#16a34a' : '#64748b';
+
+    $('modalGsiState').textContent = state.cs2Status.gsi_connected ? '实时推送中' : '未收到推送';
+    $('modalGsiState').style.color = state.cs2Status.gsi_connected ? '#16a34a' : '#64748b';
+
+    const gsi = state.cs2Status.gsi_state || {};
+    if (state.cs2Status.gsi_connected && gsi.map_name) {
+      $('modalGsiDetail').textContent = `地图: ${gsi.map_name} · 回合 R${gsi.round || '-'} · 观战: ${gsi.observed_name || '-'}`;
+    } else {
+      $('modalGsiDetail').textContent = '打开 CS2 播放 Demo 后自动上线';
+    }
+  }
+
+  function connectSSE() {
+    const es = new EventSource('/api/events');
+    es.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(ev.data);
+        if (msg.type === 'status') {
+          state.cs2Status = msg.data;
+          state.syncMode = msg.data.sync_mode || state.syncMode;
+          updateSyncUI();
+        } else if (msg.type === 'gsi') {
+          state.cs2Status.gsi_connected = true;
+          state.cs2Status.gsi_state = msg.data;
+          updateSyncUI();
+          if (canFollowCs2()) {
+            handleIncomingGsi(msg.data);
+          }
+        }
+      } catch (e) {}
+    };
+  }
+
+  function handleIncomingGsi(gsi) {
+    const demo = getActiveDemo();
+    if (!demo) return;
+    if (gsi.observed_steamid && gsi.observed_steamid !== state.focusSteamId) {
+      state.focusSteamId = gsi.observed_steamid;
+      renderPlayersPanel();
+      updateHud();
+    }
+    if (gsi.round && gsi.round !== state.activeRoundNum) {
+      const target = demo.rounds.find((r) => r.round === gsi.round);
+      if (target) {
+        selectRound(target.round, false);
+      }
+    }
+  }
+
+  // ---------- Demo Loading ----------
+  async function loadLocalDemoPath(path) {
+    setStatus(`正在解析 ${path.split(/[\\/]/).pop()} ...`);
+    try {
+      const res = await fetch('/api/parse-local', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path }),
+      });
+      const data = await res.json();
+      if (!data.ok) throw new Error(data.error || '解析失败');
+      addLoadedDemo(data.demo);
+      setStatus(`解析完成 (${data.demo.parsed_in_sec}s): ${data.demo.map_name} · ${data.demo.total_rounds} 回合`);
+    } catch (e) {
+      setStatus(`解析失败: ${e.message}`, true);
+    }
+  }
+
+  async function uploadDemoFile(file) {
+    setStatus(`正在上传并解析 ${file.name} ...`);
+    try {
+      const res = await fetch('/api/upload-demo', {
+        method: 'POST',
+        headers: { 'X-Demo-Filename': encodeURIComponent(file.name) },
+        body: file,
+      });
+      const data = await res.json();
+      if (!data.ok) throw new Error(data.error || '解析失败');
+      addLoadedDemo(data.demo);
+      setStatus(`解析完成 (${data.demo.parsed_in_sec}s): ${data.demo.map_name} · ${data.demo.total_rounds} 回合`);
+    } catch (e) {
+      setStatus(`解析失败: ${e.message}`, true);
+    }
+  }
+
+  function addLoadedDemo(demo) {
+    const existingIdx = state.demos.findIndex((d) => d.id === demo.id);
+    if (existingIdx >= 0) {
+      state.demos[existingIdx] = demo;
+    } else {
+      state.demos.push(demo);
+    }
+    state.overlayDemoIds.add(demo.id);
+    selectDemo(demo.id);
+  }
+
+  function selectDemo(demoId) {
+    state.activeDemoId = demoId;
+    const demo = getActiveDemo();
+    if (!demo) return;
+    $('radarEmpty').classList.add('hidden');
+    renderDemoList();
+    renderRoundList();
+    populateRoutePlayerSelect();
+
+    // Default to first pistol round (R1)
+    const firstPistol = demo.rounds.find((r) => r.is_pistol) || demo.rounds[0];
+    if (firstPistol) {
+      selectRound(firstPistol.round, false);
+    }
+  }
+
+  function populateRoutePlayerSelect() {
+    const sel = $('routePlayerFilter');
+    const active = getActiveDemo();
+    if (!sel || !active) return;
+    const prev = state.routePlayerId;
+    sel.innerHTML = '<option value="ALL">全部选手 (5v5)</option>';
+    const seen = new Map();
+    for (const d of state.demos) {
+      if (d.map_name !== active.map_name) continue;
+      for (const p of d.players || []) {
+        if (!seen.has(p.steamid)) seen.set(p.steamid, p.name);
+      }
+    }
+    for (const [sid, name] of seen.entries()) {
+      const opt = document.createElement('option');
+      opt.value = sid;
+      opt.textContent = `单人: ${name}`;
+      sel.appendChild(opt);
+    }
+    if (prev !== 'ALL' && seen.has(prev)) {
+      sel.value = prev;
+    } else {
+      state.routePlayerId = 'ALL';
+      sel.value = 'ALL';
+    }
+  }
+
+  function selectRound(roundNum, syncToCs2 = true) {
+    const demo = getActiveDemo();
+    if (!demo) return;
+    const r = demo.rounds.find((x) => x.round === roundNum);
+    if (!r) return;
+
+    state.activeRoundNum = roundNum;
+    state.playing = false;
+    state.currentTick = r.freeze_end_tick;
+    updatePlayBtn();
+
+    const slider = $('timelineSlider');
+    slider.min = r.start_tick;
+    slider.max = r.tail_tick;
+    slider.value = state.currentTick;
+
+    renderRoundList();
+    renderTimelineMarkers(r);
+    renderPlayersPanel();
+    renderKillList(r);
+    renderUtilList(r);
+    updateHud();
+
+    if (syncToCs2 && canControlCs2()) {
+      cs2Control({
+        action: 'goto_tick',
+        tick: state.currentTick,
+        player_name: getFocusedPlayerName(),
+        timescale: state.speed,
+        pause: true,
+      });
+    }
+  }
+
+  function getFocusedPlayerName() {
+    const r = getActiveRound();
+    if (!r || !state.focusSteamId) return '';
+    const p = r.players.find((x) => x.steamid === state.focusSteamId);
+    return p ? p.name : '';
+  }
+
+  function focusPlayer(steamid, playerName, syncToCs2 = true) {
+    state.focusSteamId = steamid || null;
+    if (state.viewMode === 'routes') {
+      state.routePlayerId = steamid || 'ALL';
+      const sel = $('routePlayerFilter');
+      if (sel) sel.value = state.routePlayerId;
+    }
+    renderPlayersPanel();
+    updateHud();
+    if (syncToCs2 && canControlCs2() && playerName) {
+      cs2Control({ action: 'spec_player', player_name: playerName });
+    }
+  }
+
+  // ---------- UI Renderers ----------
+  function renderDemoList() {
+    $('demoCount').textContent = state.demos.length;
+    const box = $('demoList');
+    if (!state.demos.length) {
+      box.innerHTML = '<div class="empty-tip">尚未载入 Demo，点击上方「本机快选」或拖入文件</div>';
+      return;
+    }
+    box.innerHTML = '';
+    for (const d of state.demos) {
+      const div = document.createElement('div');
+      div.className = 'demo-item' + (d.id === state.activeDemoId ? ' active' : '');
+      const checked = state.overlayDemoIds.has(d.id) ? 'checked' : '';
+      div.innerHTML = `
+        <input type="checkbox" class="demo-chk" ${checked} title="参与路线叠加" />
+        <div class="demo-item-info">
+          <div class="demo-item-name" title="${d.filename}">${d.filename}</div>
+          <div class="demo-item-meta">${d.map_name} · 比分 ${d.final_score.ct}:${d.final_score.t} · 手枪局 R${d.pistol_rounds.join('/R')}</div>
+        </div>
+      `;
+      div.querySelector('.demo-chk').addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (e.target.checked) state.overlayDemoIds.add(d.id);
+        else state.overlayDemoIds.delete(d.id);
+      });
+      div.addEventListener('click', () => selectDemo(d.id));
+      box.appendChild(div);
+    }
+  }
+
+  function renderRoundList() {
+    const demo = getActiveDemo();
+    const box = $('roundList');
+    if (!demo) {
+      box.innerHTML = '<div class="empty-tip">载入 Demo 后显示回合</div>';
+      return;
+    }
+    const f = state.roundListFilter || 'pistol';
+    const list = demo.rounds.filter((r) => {
+      if (f === 'all') return true;
+      if (f === 'pistol') return r.is_pistol;
+      const ec = r.economy || {};
+      return (ec.CT && ec.CT.type === f) || (ec.T && ec.T.type === f);
+    });
+    if (!list.length) {
+      box.innerHTML = '<div class="empty-tip">当前筛选条件下暂无回合</div>';
+      return;
+    }
+    box.innerHTML = '';
+    for (const r of list) {
+      const div = document.createElement('div');
+      const ec = r.economy || {};
+      const econCls = r.is_pistol
+        ? 'econ-pistol'
+        : ((ec.CT?.type === 'full' || ec.T?.type === 'full')
+          ? 'econ-full'
+          : ((ec.CT?.type === 'force' || ec.T?.type === 'force') ? 'econ-force' : 'econ-eco'));
+      div.className = `round-item ${econCls}` + (r.round === state.activeRoundNum ? ' active' : '');
+      const winCls = r.winner === 'CT' ? 'badge-win-ct' : 'badge-win-t';
+      const ctEq = ec.CT ? `${ec.CT.label} $${(ec.CT.equip / 1000).toFixed(1)}k` : '';
+      const tEq = ec.T ? `${ec.T.label} $${(ec.T.equip / 1000).toFixed(1)}k` : '';
+      div.innerHTML = `
+        <div style="display:flex;flex-direction:column;gap:2px;min-width:0;">
+          <div style="display:flex;align-items:center;gap:6px;">
+            <strong>R${r.round}</strong>
+            ${r.is_pistol ? '<span class="badge-pistol">手枪局</span>' : ''}
+            <span class="hint">${r.duration_sec}s</span>
+          </div>
+          ${(ctEq || tEq) ? `<div class="hint" style="font-size:10px;">CT ${ctEq} · T ${tEq}</div>` : ''}
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+          <span class="${winCls}">${r.winner || '-'} 胜</span>
+          <span class="hint">${r.score_ct}:${r.score_t}</span>
+        </div>
+      `;
+      div.addEventListener('click', () => selectRound(r.round, true));
+      box.appendChild(div);
+    }
+  }
+
+  function renderTimelineMarkers(r) {
+    const wrap = $('timelineMarkers');
+    wrap.innerHTML = '';
+    const span = Math.max(1, r.tail_tick - r.start_tick);
+    for (const k of r.kills || []) {
+      const pct = ((k.tick - r.start_tick) / span) * 100;
+      const m = document.createElement('div');
+      m.className = 'tl-marker kill';
+      m.style.left = `${Math.max(0, Math.min(100, pct))}%`;
+      m.title = `${k.sec}s: ${k.attacker} 击杀 ${k.victim} (${k.weapon})`;
+      m.addEventListener('click', () => jumpToKillReview(k));
+      wrap.appendChild(m);
+    }
+    for (const b of r.bomb || []) {
+      if (b.type !== 'planted') continue;
+      const pct = ((b.tick - r.start_tick) / span) * 100;
+      const m = document.createElement('div');
+      m.className = 'tl-marker bomb';
+      m.style.left = `${Math.max(0, Math.min(100, pct))}%`;
+      m.title = `下包: ${b.player}`;
+      wrap.appendChild(m);
+    }
+  }
+
+  function getCurrentFramePlayers(r) {
+    if (!r || !r.frames || !r.frames.length) return [];
+    const frames = r.frames;
+    let lo = 0;
+    let hi = frames.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (frames[mid][0] <= state.currentTick) lo = mid;
+      else hi = mid - 1;
+    }
+    const f = frames[lo];
+    const map = new Map();
+    for (const row of f[1]) {
+      map.set(row[0], { hp: row[5], alive: row[6] === 1, weapon: row[7], defuser: row[9] === 1, armor: row[10] });
+    }
+    return r.players.map((p) => ({
+      ...p,
+      ...(map.get(p.slot) || { hp: 0, alive: false, weapon: '', defuser: false, armor: 0 }),
+    }));
+  }
+
+  function renderPlayersPanel() {
+    const r = getActiveRound();
+    const box = $('playersPanel');
+    if (!r) {
+      box.innerHTML = '<div class="empty-tip">载入回合后显示 10 名选手</div>';
+      return;
+    }
+    const current = getCurrentFramePlayers(r);
+    const cts = current.filter((p) => p.team === 'CT');
+    const ts = current.filter((p) => p.team === 'T');
+
+    box.innerHTML = '';
+    const renderGroup = (title, cls, list) => {
+      const h = document.createElement('div');
+      h.className = `team-header ${cls}`;
+      h.textContent = title;
+      box.appendChild(h);
+      for (const p of list) {
+        const row = document.createElement('div');
+        const teamCls = p.team === 'CT' ? 'team-ct' : 'team-t';
+        row.className = `player-row ${teamCls}`
+          + (state.focusSteamId === p.steamid ? ' focused' : '')
+          + (!p.alive ? ' dead' : '');
+        const hpPct = p.alive ? Math.max(0, Math.min(100, p.hp)) : 0;
+        const eq = `${p.armor > 0 ? '🛡' : ''}${p.defuser ? '🔧' : ''}`;
+        row.innerHTML = `
+          <div class="player-hp-bar" style="width:${hpPct}%"></div>
+          <div style="min-width:0;">
+            <div class="player-name" title="${p.name}">${p.name}</div>
+            <div class="player-weapon">${p.weapon || '-'} ${eq}</div>
+          </div>
+          <div class="hp-pill">${p.alive ? p.hp : 'DEAD'}</div>
+        `;
+        row.addEventListener('click', () => {
+          const nextId = state.focusSteamId === p.steamid ? null : p.steamid;
+          focusPlayer(nextId, nextId ? p.name : '', true);
+        });
+        box.appendChild(row);
+      }
+    };
+
+    renderGroup('防守方 (CT)', 'ct', cts);
+    renderGroup('进攻方 (T)', 't', ts);
+  }
+
+  function renderKillList(r) {
+    const box = $('tabKills');
+    if (!r || !r.kills || !r.kills.length) {
+      box.innerHTML = '<div class="empty-tip">本回合暂无击杀记录</div>';
+      return;
+    }
+    box.innerHTML = '';
+    for (const k of r.kills) {
+      const div = document.createElement('div');
+      div.className = 'kill-item';
+      const aCls = k.attacker_team === 'CT' ? 'kill-ct' : 'kill-t';
+      const vCls = k.victim_team === 'CT' ? 'kill-ct' : 'kill-t';
+      div.innerHTML = `
+        <div class="kill-top">
+          <div class="kill-names">
+            <span class="${aCls}">${k.attacker || '?'}</span>
+            <span> → </span>
+            <span class="${vCls}">${k.victim || '?'}</span>
+          </div>
+          <span class="hint">${k.sec}s</span>
+        </div>
+        <div class="kill-bottom">
+          <span class="kill-meta">${k.weapon}${k.headshot ? ' · 💥爆头' : ''}</span>
+          <button class="btn btn-xs btn-primary btn-review">前3s 0.5x 看瞄准</button>
+        </div>
+      `;
+      div.querySelector('.btn-review').addEventListener('click', () => jumpToKillReview(k));
+      box.appendChild(div);
+    }
+  }
+
+  function renderUtilList(r) {
+    const box = $('utilList');
+    if (!box) return;
+    const list = (r && r.lineups) ? r.lineups : [];
+    if (!list.length) {
+      box.innerHTML = '<div class="empty-tip">本回合暂无投掷物记录</div>';
+      return;
+    }
+    box.innerHTML = '';
+    list.forEach((lu, idx) => {
+      const div = document.createElement('div');
+      div.className = 'util-item';
+      const tCls = lu.team === 'CT' ? 'kill-ct' : 'kill-t';
+      const stCls = lu.style === '跳投' ? 'jump' : (lu.style === '跑投' ? 'run' : '');
+      div.innerHTML = `
+        <div class="util-top">
+          <div>
+            <strong>#${idx + 1} ${lu.kind_cn}</strong>
+            <span class="style-tag ${stCls}">${lu.style}</span>
+          </div>
+          <span class="hint">${lu.sec}s</span>
+        </div>
+        <div class="util-bottom">
+          <span class="kill-meta"><span class="${tCls}">${lu.thrower}</span> · ${lu.team}</span>
+          <button class="btn btn-xs btn-primary btn-watch-util">看怎么丢</button>
+        </div>
+      `;
+      div.querySelector('.btn-watch-util').addEventListener('click', () => jumpToUtilReview(lu));
+      box.appendChild(div);
+    });
+  }
+
+  function jumpToUtilReview(lu) {
+    const r = getActiveRound();
+    if (!r) return;
+    if (state.viewMode !== 'replay') setViewMode('replay');
+    const targetTick = Math.max(r.start_tick, lu.tick - Math.round(TICK_RATE * 2.5));
+    state.currentTick = targetTick;
+    state.speed = 0.5;
+    state.playing = true;
+    state.focusSteamId = lu.steamid || state.focusSteamId;
+    updateSpeedBtns();
+    updatePlayBtn();
+    $('timelineSlider').value = state.currentTick;
+    renderPlayersPanel();
+    updateHud();
+    if (canControlCs2()) {
+      cs2Control({
+        action: 'goto_tick',
+        tick: targetTick,
+        player_name: lu.thrower || '',
+        timescale: 0.5,
+        pause: false,
+      });
+    }
+  }
+
+  function jumpToKillReview(k) {
+    const r = getActiveRound();
+    if (!r) return;
+    // Switch to replay view if currently in routes mode
+    if (state.viewMode !== 'replay') setViewMode('replay');
+
+    const targetTick = Math.max(r.start_tick, k.tick - TICK_RATE * 3);
+    state.currentTick = targetTick;
+    state.speed = 0.5;
+    state.playing = true;
+    state.focusSteamId = k.attacker_steamid || state.focusSteamId;
+
+    updateSpeedBtns();
+    updatePlayBtn();
+    $('timelineSlider').value = state.currentTick;
+    renderPlayersPanel();
+    updateHud();
+
+    if (canControlCs2()) {
+      cs2Control({
+        action: 'goto_tick',
+        tick: targetTick,
+        player_name: k.attacker || '',
+        timescale: 0.5,
+        pause: false,
+      });
+    }
+  }
+
+  function updateHud() {
+    const demo = getActiveDemo();
+    const r = getActiveRound();
+    if (!demo || !r) return;
+
+    $('hudMapName').textContent = demo.map_name.toUpperCase();
+    $('hudRoundInfo').textContent = `R${r.round}${r.is_pistol ? ' 手枪局' : ''}`;
+    $('sbCtScore').textContent = r.score_ct;
+    $('sbTScore').textContent = r.score_t;
+
+    const ec = r.economy || {};
+    $('sbCtEcon').textContent = ec.CT ? `${ec.CT.label} $${(ec.CT.equip / 1000).toFixed(1)}k` : '-';
+    $('sbTEcon').textContent = ec.T ? `${ec.T.label} $${(ec.T.equip / 1000).toFixed(1)}k` : '-';
+
+    const sec = Math.max(0, (state.currentTick - r.freeze_end_tick) / TICK_RATE);
+    $('hudClock').textContent = `${sec.toFixed(1)}s`;
+    $('metaTick').textContent = `Tick ${Math.round(state.currentTick)}`;
+    $('metaTime').textContent = `${sec.toFixed(1)}s / ${r.duration_sec.toFixed(1)}s`;
+
+    const focusName = getFocusedPlayerName();
+    const focusEl = $('hudFocusPlayer');
+    if (focusName) {
+      focusEl.textContent = `追踪视角: ${focusName}`;
+      focusEl.classList.remove('hidden');
+    } else {
+      focusEl.classList.add('hidden');
+    }
+  }
+
+  function updatePlayBtn() {
+    $('btnPlayPause').textContent = state.playing ? '⏸ 暂停' : '▶ 播放';
+  }
+
+  function updateSpeedBtns() {
+    document.querySelectorAll('#speedGroup .speed-btn').forEach((b) => {
+      b.classList.toggle('active', Number(b.dataset.speed) === state.speed);
+    });
+  }
+
+  function setViewMode(mode) {
+    state.viewMode = mode;
+    document.querySelectorAll('#viewModeGroup .seg-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.view === mode);
+    });
+    $('replayOpts').classList.toggle('hidden', mode !== 'replay');
+    $('routeOpts').classList.toggle('hidden', mode !== 'routes');
+    $('timelineBar').classList.toggle('hidden', mode !== 'replay');
+    if (mode === 'routes') {
+      state.playing = false;
+      updatePlayBtn();
+    }
+    setTimeout(() => radar && radar.resize(), 20);
+  }
+
+  // ---------- Route Overlay Aggregation ----------
+  function collectOverlayPaths() {
+    const active = getActiveDemo();
+    if (!active) return [];
+    const targetMap = active.map_name;
+    const paths = [];
+    const soloSid = state.routePlayerId !== 'ALL' ? state.routePlayerId : null;
+
+    for (const d of state.demos) {
+      if (d.map_name !== targetMap) continue;
+      if (!state.overlayDemoIds.has(d.id)) continue;
+
+      for (const r of d.rounds) {
+        const pBySid = {};
+        for (const p of r.players) pBySid[p.steamid] = p;
+        const ec = r.economy || {};
+
+        for (const [sid, pts] of Object.entries(r.opening_paths || {})) {
+          const meta = pBySid[sid];
+          if (!meta) continue;
+          if (soloSid && sid !== soloSid) continue;
+          if (state.routeTeam !== 'ALL' && meta.team !== state.routeTeam) continue;
+
+          const teamEcon = ec[meta.team] || { type: r.is_pistol ? 'pistol' : 'unknown', label: r.is_pistol ? '手枪局' : '' };
+          if (state.routeScope !== 'all') {
+            if (state.routeScope === 'pistol' && !r.is_pistol) continue;
+            if (state.routeScope !== 'pistol' && teamEcon.type !== state.routeScope) continue;
+          }
+
+          paths.push({
+            demoId: d.id,
+            round: r.round,
+            steamid: sid,
+            name: meta.name,
+            team: meta.team,
+            econType: teamEcon.type,
+            econLabel: teamEcon.label,
+            points: pts,
+          });
+        }
+      }
+    }
+    return paths;
+  }
+
+  // ---------- Animation Loop ----------
+  let lastPlayersRefreshTs = 0;
+  function loop(ts) {
+    if (!state.lastFrameTs) state.lastFrameTs = ts;
+    const dt = Math.min(0.1, (ts - state.lastFrameTs) / 1000);
+    state.lastFrameTs = ts;
+
+    const demo = getActiveDemo();
+    const round = getActiveRound();
+
+    if (state.viewMode === 'replay' && demo && round) {
+      if (state.playing) {
+        state.currentTick += dt * TICK_RATE * state.speed;
+        if (state.currentTick >= round.tail_tick) {
+          state.currentTick = round.tail_tick;
+          state.playing = false;
+          updatePlayBtn();
+        }
+        $('timelineSlider').value = Math.round(state.currentTick);
+        updateHud();
+        if (ts - lastPlayersRefreshTs > 250) {
+          renderPlayersPanel();
+          lastPlayersRefreshTs = ts;
+        }
+      }
+      radar.renderReplay({
+        demo,
+        round,
+        currentTick: state.currentTick,
+        focusSteamId: state.focusSteamId,
+        options: state.options,
+      });
+    } else if (state.viewMode === 'routes' && demo) {
+      const soloPlayer = state.routePlayerId !== 'ALL';
+      radar.renderRouteOverlay({
+        mapName: demo.map_name,
+        paths: collectOverlayPaths(),
+        maxSec: state.routeMaxSec,
+        focusSteamId: state.focusSteamId,
+        soloPlayer,
+      });
+    }
+
+    requestAnimationFrame(loop);
+  }
+
+  // ---------- Local Demo Picker Modal ----------
+  async function openLocalDemoModal() {
+    $('localDemoModal').classList.remove('hidden');
+    await refreshLocalDemos();
+  }
+
+  async function refreshLocalDemos() {
+    const customDir = $('customDemoDir').value.trim();
+    const listEl = $('localDemoList');
+    listEl.innerHTML = '<div class="empty-tip">正在扫描本机 Demo...</div>';
+    try {
+      const q = customDir ? `?dir=${encodeURIComponent(customDir)}` : '';
+      const res = await fetch(`/api/local-demos${q}`);
+      const data = await res.json();
+      const demos = data.demos || [];
+      if (!demos.length) {
+        listEl.innerHTML = '<div class="empty-tip">未找到 .dem 文件，请在上方输入你的 Demo 目录路径</div>';
+        return;
+      }
+      listEl.innerHTML = '';
+      for (const item of demos) {
+        const row = document.createElement('div');
+        row.className = 'local-demo-row';
+        row.innerHTML = `
+          <div style="min-width:0;">
+            <div class="local-demo-name">${item.name}</div>
+            <div class="local-demo-dir">${item.dir} · ${item.size_mb} MB</div>
+          </div>
+          <button class="btn btn-sm btn-primary">载入</button>
+        `;
+        row.querySelector('button').addEventListener('click', async () => {
+          $('localDemoModal').classList.add('hidden');
+          await loadLocalDemoPath(item.path);
+        });
+        listEl.appendChild(row);
+      }
+    } catch (e) {
+      listEl.innerHTML = `<div class="empty-tip">扫描失败: ${e.message}</div>`;
+    }
+  }
+
+  // ---------- Bind Events ----------
+  function bindEvents() {
+    // Dropzone & file input
+    const dz = $('dropzone');
+    const fi = $('fileInput');
+    dz.addEventListener('click', () => fi.click());
+    fi.addEventListener('change', async () => {
+      for (const f of fi.files) await uploadDemoFile(f);
+      fi.value = '';
+    });
+    dz.addEventListener('dragover', (e) => { e.preventDefault(); dz.classList.add('dragover'); });
+    dz.addEventListener('dragleave', () => dz.classList.remove('dragover'));
+    dz.addEventListener('drop', async (e) => {
+      e.preventDefault();
+      dz.classList.remove('dragover');
+      for (const f of e.dataTransfer.files) {
+        if (f.name.toLowerCase().endsWith('.dem')) await uploadDemoFile(f);
+      }
+    });
+
+    // Local demo modal
+    $('btnScanLocal').addEventListener('click', openLocalDemoModal);
+    $('btnCloseLocalModal').addEventListener('click', () => $('localDemoModal').classList.add('hidden'));
+    $('btnRefreshLocalDemos').addEventListener('click', refreshLocalDemos);
+
+    // Round filter select
+    $('roundFilterSelect').addEventListener('change', (e) => {
+      state.roundListFilter = e.target.value;
+      renderRoundList();
+    });
+
+    // View mode switch
+    document.querySelectorAll('#viewModeGroup .seg-btn').forEach((btn) => {
+      btn.addEventListener('click', () => setViewMode(btn.dataset.view));
+    });
+
+    // Replay options
+    $('optFov').addEventListener('change', (e) => { state.options.showFov = e.target.checked; });
+    $('optNames').addEventListener('change', (e) => { state.options.showNames = e.target.checked; });
+    $('optNades').addEventListener('change', (e) => { state.options.showNades = e.target.checked; });
+    $('optTrail').addEventListener('change', (e) => { state.options.showTrail = e.target.checked; });
+    $('optLevel').addEventListener('change', (e) => { radar.levelMode = e.target.value; });
+
+    // Route overlay options
+    $('routeTeamFilter').addEventListener('change', (e) => { state.routeTeam = e.target.value; });
+    $('routeScopeFilter').addEventListener('change', (e) => { state.routeScope = e.target.value; });
+    $('routePlayerFilter').addEventListener('change', (e) => {
+      state.routePlayerId = e.target.value;
+      state.focusSteamId = state.routePlayerId === 'ALL' ? null : state.routePlayerId;
+      renderPlayersPanel();
+      updateHud();
+    });
+    $('routeSecSlider').addEventListener('input', (e) => {
+      state.routeMaxSec = Number(e.target.value);
+      $('routeSecVal').textContent = state.routeMaxSec;
+    });
+    $('btnClearFocus').addEventListener('click', () => {
+      state.routePlayerId = 'ALL';
+      const sel = $('routePlayerFilter');
+      if (sel) sel.value = 'ALL';
+      focusPlayer(null, '', false);
+    });
+
+    // Timeline controls
+    $('btnPlayPause').addEventListener('click', () => {
+      const r = getActiveRound();
+      if (!r) return;
+      if (state.currentTick >= r.tail_tick) state.currentTick = r.freeze_end_tick;
+      state.playing = !state.playing;
+      updatePlayBtn();
+      if (canControlCs2()) {
+        cs2Control({ action: state.playing ? 'resume' : 'pause' });
+      }
+    });
+
+    $('btnBack3s').addEventListener('click', () => {
+      const r = getActiveRound();
+      if (!r) return;
+      state.currentTick = Math.max(r.start_tick, state.currentTick - TICK_RATE * 3);
+      $('timelineSlider').value = Math.round(state.currentTick);
+      updateHud();
+      renderPlayersPanel();
+      if (canControlCs2()) {
+        cs2Control({ action: 'goto_tick', tick: Math.round(state.currentTick), player_name: getFocusedPlayerName() });
+      }
+    });
+
+    $('btnResetStart').addEventListener('click', () => {
+      const r = getActiveRound();
+      if (!r) return;
+      state.currentTick = r.freeze_end_tick;
+      $('timelineSlider').value = Math.round(state.currentTick);
+      updateHud();
+      renderPlayersPanel();
+      if (canControlCs2()) {
+        cs2Control({ action: 'goto_tick', tick: Math.round(state.currentTick), player_name: getFocusedPlayerName() });
+      }
+    });
+
+    document.querySelectorAll('#speedGroup .speed-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.speed = Number(btn.dataset.speed);
+        updateSpeedBtns();
+        if (canControlCs2()) {
+          cs2Control({ action: 'timescale', timescale: state.speed });
+        }
+      });
+    });
+
+    $('timelineSlider').addEventListener('input', (e) => {
+      state.currentTick = Number(e.target.value);
+      updateHud();
+      renderPlayersPanel();
+    });
+
+    $('timelineSlider').addEventListener('change', (e) => {
+      state.currentTick = Number(e.target.value);
+      if (canControlCs2()) {
+        cs2Control({
+          action: 'goto_tick',
+          tick: Math.round(state.currentTick),
+          player_name: getFocusedPlayerName(),
+        });
+      }
+    });
+
+    $('btnPushToCs2').addEventListener('click', () => {
+      cs2Control({
+        action: 'goto_tick',
+        tick: Math.round(state.currentTick),
+        player_name: getFocusedPlayerName(),
+        timescale: state.speed,
+        pause: !state.playing,
+      });
+    });
+
+    // Keyboard shortcuts
+    window.addEventListener('keydown', (e) => {
+      if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
+      if (e.code === 'Space') {
+        e.preventDefault();
+        $('btnPlayPause').click();
+      } else if (e.code === 'ArrowLeft') {
+        const r = getActiveRound();
+        if (!r) return;
+        state.currentTick = Math.max(r.start_tick, state.currentTick - TICK_RATE);
+        $('timelineSlider').value = Math.round(state.currentTick);
+        updateHud();
+      } else if (e.code === 'ArrowRight') {
+        const r = getActiveRound();
+        if (!r) return;
+        state.currentTick = Math.min(r.tail_tick, state.currentTick + TICK_RATE);
+        $('timelineSlider').value = Math.round(state.currentTick);
+        updateHud();
+      }
+    });
+
+    // Sync mode buttons
+    document.querySelectorAll('#syncModeGroup .seg-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const mode = btn.dataset.mode;
+        state.syncMode = mode;
+        updateSyncUI();
+        await fetch('/api/cs2/mode', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mode }),
+        });
+        if (mode !== 'off' && !state.cs2Status.netcon_connected && (mode === 'web_to_cs' || mode === 'both')) {
+          await fetch('/api/cs2/connect', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ port: Number($('inputNetconPort').value || 2121) }),
+          });
+        }
+      });
+    });
+
+    // CS2 Helper modal
+    $('btnCs2Setup').addEventListener('click', async () => {
+      $('cs2Modal').classList.remove('hidden');
+      try {
+        const res = await fetch('/api/cs2/status');
+        const st = await res.json();
+        state.cs2Status = st;
+        $('inputNetconPort').value = st.netcon_port || 2121;
+        $('launchOptCode').textContent = `-netconport ${st.netcon_port || 2121}`;
+        if (st.detected_cfg_dirs && st.detected_cfg_dirs.length && !$('inputCs2CfgDir').value) {
+          $('inputCs2CfgDir').value = st.detected_cfg_dirs[0];
+        }
+        updateSyncUI();
+      } catch (e) {}
+    });
+    $('btnCloseCs2Modal').addEventListener('click', () => $('cs2Modal').classList.add('hidden'));
+
+    $('btnConnectNetcon').addEventListener('click', async () => {
+      const port = Number($('inputNetconPort').value || 2121);
+      $('launchOptCode').textContent = `-netconport ${port}`;
+      const res = await fetch('/api/cs2/connect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ port }),
+      });
+      const data = await res.json();
+      if (data.status) {
+        state.cs2Status = data.status;
+        updateSyncUI();
+      }
+    });
+
+    $('btnCopyLaunchOpt').addEventListener('click', () => {
+      navigator.clipboard?.writeText($('launchOptCode').textContent);
+      $('btnCopyLaunchOpt').textContent = '已复制';
+      setTimeout(() => { $('btnCopyLaunchOpt').textContent = '复制'; }, 1200);
+    });
+
+    const installGsi = async (customDir) => {
+      const msgEl = $('gsiInstallMsg');
+      msgEl.textContent = '正在写入 GSI 配置...';
+      msgEl.classList.remove('err');
+      const res = await fetch('/api/cs2/install-gsi', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cfg_dir: customDir || '' }),
+      });
+      const data = await res.json();
+      if (data.ok) {
+        msgEl.textContent = `已写入: ${data.path}`;
+      } else {
+        msgEl.textContent = data.error || '写入失败';
+        msgEl.classList.add('err');
+      }
+    };
+    $('btnInstallGsi').addEventListener('click', () => installGsi($('inputCs2CfgDir').value.trim()));
+    $('btnInstallGsiCustom').addEventListener('click', () => installGsi($('inputCs2CfgDir').value.trim()));
+
+    $('btnCs2PlayCurrentDemo').addEventListener('click', () => {
+      const demo = getActiveDemo();
+      if (!demo) {
+        alert('请先载入一个 Demo');
+        return;
+      }
+      cs2Control({ action: 'playdemo', path: demo.filepath, force: true });
+    });
+    $('btnCs2Pause').addEventListener('click', () => cs2Control({ action: 'pause', force: true }));
+    $('btnCs2Resume').addEventListener('click', () => cs2Control({ action: 'resume', force: true }));
+
+    // Pure Mini-Map HUD Mode (for Picture-in-Picture / OBS)
+    const setHudMode = (on) => {
+      document.body.classList.toggle('hud-mode', on);
+      setTimeout(() => radar && radar.resize(), 30);
+    };
+    $('btnHudMode').addEventListener('click', () => setHudMode(true));
+    $('btnExitHud').addEventListener('click', () => setHudMode(false));
+
+    // Right Bottom Tabs (Kills vs Utilities)
+    document.querySelectorAll('#rightBottomTabs .tab-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const tab = btn.dataset.tab;
+        document.querySelectorAll('#rightBottomTabs .tab-btn').forEach((b) =>
+          b.classList.toggle('active', b.dataset.tab === tab)
+        );
+        $('tabKills').classList.toggle('hidden', tab !== 'kills');
+        $('tabUtils').classList.toggle('hidden', tab !== 'utils');
+      });
+    });
+
+    // In-Game Practice CFG Modal
+    const refreshPracticeCfg = async (writeToCs2 = false) => {
+      const demo = getActiveDemo();
+      const r = getActiveRound();
+      if (!demo || !r) return;
+      $('cfgStatusMsg').textContent = writeToCs2 ? '正在写入教学脚本...' : '';
+      const res = await fetch('/api/tactics/practice-cfg', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          map_name: demo.map_name,
+          round_num: r.round,
+          lineups: r.lineups || [],
+          team_filter: $('cfgTeamSelect').value,
+          write_to_cs2: writeToCs2,
+        }),
+      });
+      const data = await res.json();
+      if (data.ok) {
+        $('cfgPreviewBox').textContent = data.content;
+        if (writeToCs2 && data.written_path) {
+          $('cfgStatusMsg').textContent = `已写入 (${data.count} 颗道具): ${data.written_path}`;
+        } else {
+          $('cfgStatusMsg').textContent = `已生成 ${data.count} 颗道具的交互教学脚本`;
+        }
+      } else {
+        $('cfgStatusMsg').textContent = data.error || '生成失败';
+      }
+    };
+
+    $('btnOpenCfgModal').addEventListener('click', () => {
+      $('cfgModal').classList.remove('hidden');
+      refreshPracticeCfg(false);
+    });
+    $('btnCloseCfgModal').addEventListener('click', () => $('cfgModal').classList.add('hidden'));
+    $('cfgTeamSelect').addEventListener('change', () => refreshPracticeCfg(false));
+    $('btnWritePracticeCfg').addEventListener('click', () => refreshPracticeCfg(true));
+    $('btnCopyPracticeCfg').addEventListener('click', () => {
+      navigator.clipboard?.writeText($('cfgPreviewBox').textContent);
+      $('btnCopyPracticeCfg').textContent = '已复制';
+      setTimeout(() => { $('btnCopyPracticeCfg').textContent = '复制脚本'; }, 1200);
+    });
+
+    // FFmpeg Batch Recorder Modal
+    let recPollTimer = null;
+    const pollRecordStatus = async () => {
+      try {
+        const res = await fetch('/api/tactics/record-status');
+        const st = await res.json();
+        $('recStateText').textContent = st.running
+          ? `录制中 (${st.current}/${st.total})`
+          : (st.error ? '录制失败' : (st.done ? '录制完成' : (st.ffmpeg_path ? 'FFmpeg 就绪' : '未找到 FFmpeg')));
+        $('recProgressText').textContent = st.current_label || (st.ffmpeg_path ? `FFmpeg: ${st.ffmpeg_path}` : '请安装 FFmpeg');
+        $('btnStopBatchRecord').classList.toggle('hidden', !st.running);
+        if (st.error) {
+          $('recResultMsg').textContent = st.error;
+          $('recResultMsg').classList.add('err');
+        } else if (st.merged_video) {
+          $('recResultMsg').classList.remove('err');
+          $('recResultMsg').textContent = `合集已生成: ${st.merged_video}`;
+        }
+        if (!st.running && recPollTimer) {
+          clearInterval(recPollTimer);
+          recPollTimer = null;
+        }
+      } catch (e) {}
+    };
+
+    $('btnOpenRecordModal').addEventListener('click', () => {
+      $('recordModal').classList.remove('hidden');
+      pollRecordStatus();
+    });
+    $('btnCloseRecordModal').addEventListener('click', () => $('recordModal').classList.add('hidden'));
+
+    $('btnStartBatchRecord').addEventListener('click', async () => {
+      const demo = getActiveDemo();
+      const r = getActiveRound();
+      if (!demo || !r) return;
+      const scope = $('recScopeSelect').value;
+      const timescale = Number($('recSpeedSelect').value || 1);
+      let clips = [];
+      if (scope.startsWith('utils')) {
+        const tf = scope === 'utils_t' ? 'T' : (scope === 'utils_ct' ? 'CT' : 'ALL');
+        clips = (r.lineups || [])
+          .filter((lu) => tf === 'ALL' || lu.team === tf)
+          .map((lu, i) => ({
+            start_tick: Math.max(0, lu.tick - Math.round(TICK_RATE * 2.5)),
+            duration_sec: 5.0,
+            player_name: lu.thrower,
+            slug: `${lu.team}_${lu.kind}_${i + 1}`,
+            label: `#${i + 1} ${lu.thrower} ${lu.kind_cn} (${lu.style})`,
+            banner: `#${i + 1} ${lu.thrower} | ${lu.kind.toUpperCase()} (${lu.style}) | R${r.round} ${lu.sec}s`,
+          }));
+      } else {
+        clips = (r.kills || []).map((k, i) => ({
+          start_tick: Math.max(0, k.tick - Math.round(TICK_RATE * 3.0)),
+          duration_sec: 4.5,
+          player_name: k.attacker,
+          slug: `kill_${i + 1}`,
+          label: `#${i + 1} ${k.attacker} -> ${k.victim}`,
+          banner: `#${i + 1} ${k.attacker} [${k.weapon}] ${k.victim} | R${r.round} ${k.sec}s`,
+        }));
+      }
+      if (!clips.length) {
+        $('recResultMsg').textContent = '当前筛选范围下没有可录制的片段';
+        $('recResultMsg').classList.add('err');
+        return;
+      }
+      $('recResultMsg').textContent = '正在启动 FFmpeg 批量录制...';
+      $('recResultMsg').classList.remove('err');
+      const res = await fetch('/api/tactics/record-start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          map_name: demo.map_name,
+          round_num: r.round,
+          clips,
+          timescale,
+        }),
+      });
+      const data = await res.json();
+      if (!data.ok) {
+        $('recResultMsg').textContent = data.error || '启动失败';
+        $('recResultMsg').classList.add('err');
+        return;
+      }
+      if (recPollTimer) clearInterval(recPollTimer);
+      recPollTimer = setInterval(pollRecordStatus, 1200);
+      pollRecordStatus();
+    });
+
+    $('btnStopBatchRecord').addEventListener('click', async () => {
+      await fetch('/api/tactics/record-stop', { method: 'POST' });
+      pollRecordStatus();
+    });
+  }
+
+  // ---------- Init ----------
+  async function init() {
+    radar = new TacticalRadar(canvas, (player) => {
+      focusPlayer(player.steamid, player.name, true);
+    });
+    await radar.loadMapMetadata();
+    bindEvents();
+    const params = new URLSearchParams(window.location.search);
+    if (!params.get('nosse')) connectSSE();
+    updateSyncUI();
+    requestAnimationFrame(loop);
+
+    // Optional URL params: ?demo=mirage&view=replay|routes&sec=14&hud=1&tab=utils
+    if (params.get('hud') === '1') {
+      document.body.classList.add('hud-mode');
+      setTimeout(() => radar && radar.resize(), 40);
+    }
+    const initTab = params.get('tab');
+    if (initTab === 'utils') {
+      document.querySelectorAll('#rightBottomTabs .tab-btn').forEach((b) =>
+        b.classList.toggle('active', b.dataset.tab === 'utils')
+      );
+      $('tabKills').classList.add('hidden');
+      $('tabUtils').classList.remove('hidden');
+    }
+    const autoDemo = params.get('demo');
+    if (autoDemo) {
+      try {
+        const res = await fetch('/api/local-demos');
+        const data = await res.json();
+        const match = (data.demos || []).find((d) =>
+          d.name.toLowerCase().includes(autoDemo.toLowerCase())
+        );
+        if (match) {
+          await loadLocalDemoPath(match.path);
+          const view = params.get('view');
+          if (view === 'routes') {
+            setViewMode('routes');
+            const scope = params.get('scope');
+            if (scope) {
+              state.routeScope = scope;
+              $('routeScopeFilter').value = scope;
+            }
+            const team = params.get('team');
+            if (team) {
+              state.routeTeam = team;
+              $('routeTeamFilter').value = team;
+            }
+            if (params.get('solo') === '1') {
+              const r = getActiveRound();
+              const targetP = r && r.players && r.players.find((p) => p.team === (team || 'T'));
+              if (targetP) {
+                state.routePlayerId = targetP.steamid;
+                state.focusSteamId = targetP.steamid;
+                $('routePlayerFilter').value = targetP.steamid;
+                state.roundListFilter = 'all';
+                $('roundFilterSelect').value = 'all';
+                renderRoundList();
+                renderPlayersPanel();
+                updateHud();
+              }
+            }
+          } else {
+            const sec = Number(params.get('sec') || '0');
+            const r = getActiveRound();
+            if (r && sec > 0) {
+              state.currentTick = Math.min(r.tail_tick, r.freeze_end_tick + sec * TICK_RATE);
+              $('timelineSlider').value = Math.round(state.currentTick);
+              if (r.kills && r.kills.length) {
+                state.focusSteamId = r.kills[0].attacker_steamid || null;
+              }
+              renderPlayersPanel();
+              updateHud();
+            }
+          }
+        }
+      } catch (e) {
+        console.warn('autoload failed:', e);
+      }
+    }
+  }
+
+  init();
+})();
