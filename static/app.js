@@ -277,6 +277,7 @@
       cs2Control({
         action: 'goto_tick',
         tick: state.currentTick,
+        steamid: state.focusSteamId || '',
         player_name: getFocusedPlayerName(),
         timescale: state.speed,
         pause: true,
@@ -301,8 +302,8 @@
     }
     renderPlayersPanel();
     updateHud();
-    if (syncToCs2 && canControlCs2() && playerName) {
-      cs2Control({ action: 'spec_player', player_name: playerName });
+    if (syncToCs2 && canControlCs2() && (steamid || playerName)) {
+      cs2Control({ action: 'spec_player', steamid: steamid || '', player_name: playerName || '' });
     }
   }
 
@@ -576,6 +577,7 @@
       cs2Control({
         action: 'goto_tick',
         tick: targetTick,
+        steamid: lu.steamid || '',
         player_name: lu.thrower || '',
         timescale: 0.5,
         pause: false,
@@ -605,6 +607,7 @@
       cs2Control({
         action: 'goto_tick',
         tick: targetTick,
+        steamid: k.attacker_steamid || '',
         player_name: k.attacker || '',
         timescale: 0.5,
         pause: false,
@@ -1222,7 +1225,7 @@
       updateHud();
       renderPlayersPanel();
       if (canControlCs2()) {
-        cs2Control({ action: 'goto_tick', tick: Math.round(state.currentTick), player_name: getFocusedPlayerName() });
+        cs2Control({ action: 'goto_tick', tick: Math.round(state.currentTick), steamid: state.focusSteamId || '', player_name: getFocusedPlayerName() });
       }
     });
 
@@ -1234,7 +1237,7 @@
       updateHud();
       renderPlayersPanel();
       if (canControlCs2()) {
-        cs2Control({ action: 'goto_tick', tick: Math.round(state.currentTick), player_name: getFocusedPlayerName() });
+        cs2Control({ action: 'goto_tick', tick: Math.round(state.currentTick), steamid: state.focusSteamId || '', player_name: getFocusedPlayerName() });
       }
     });
 
@@ -1260,6 +1263,7 @@
         cs2Control({
           action: 'goto_tick',
           tick: Math.round(state.currentTick),
+          steamid: state.focusSteamId || '',
           player_name: getFocusedPlayerName(),
         });
       }
@@ -1269,6 +1273,7 @@
       cs2Control({
         action: 'goto_tick',
         tick: Math.round(state.currentTick),
+        steamid: state.focusSteamId || '',
         player_name: getFocusedPlayerName(),
         timescale: state.speed,
         pause: !state.playing,
@@ -1530,10 +1535,11 @@
             start_tick: Math.max(r.start_tick, lu.tick - Math.round(TICK_RATE * 2.5)),
             duration_sec: 5.0,
             player_name: lu.thrower,
+            player_steamid: lu.steamid || '',
             slug: `${lu.team}_${lu.kind}_${i + 1}`,
             timeText: `${lu.sec}s`,
             label: `${lu.thrower} · ${lu.kind_cn} [${lu.style}]`,
-            banner: `#${i + 1} ${lu.thrower} | ${lu.kind.toUpperCase()} (${lu.style}) | R${r.round} ${lu.sec}s`,
+            banner: `#${i + 1} ${lu.thrower} | ${lu.kind_cn} (${lu.style}) | R${r.round} ${lu.sec}s`,
           }));
       }
 
@@ -1543,16 +1549,20 @@
             if (playerSid !== 'ALL' && k.attacker_steamid !== playerSid && k.victim_steamid !== playerSid) return false;
             return k.sec >= startSec && k.sec <= endSec;
           })
-          .map((k, i) => ({
-            checked: true,
-            start_tick: Math.max(r.start_tick, k.tick - Math.round(TICK_RATE * 3.0)),
-            duration_sec: 4.5,
-            player_name: playerSid !== 'ALL' && k.victim_steamid === playerSid ? k.victim : k.attacker,
-            slug: `kill_${i + 1}`,
-            timeText: `${k.sec}s`,
-            label: `${k.attacker} → ${k.victim} (${k.weapon}${k.headshot ? ' 爆头' : ''})`,
-            banner: `#${i + 1} ${k.attacker} [${k.weapon}] ${k.victim} | R${r.round} ${k.sec}s`,
-          }));
+          .map((k, i) => {
+            const isVic = playerSid !== 'ALL' && k.victim_steamid === playerSid;
+            return {
+              checked: true,
+              start_tick: Math.max(r.start_tick, k.tick - Math.round(TICK_RATE * 3.0)),
+              duration_sec: 4.5,
+              player_name: isVic ? k.victim : k.attacker,
+              player_steamid: isVic ? (k.victim_steamid || '') : (k.attacker_steamid || ''),
+              slug: `kill_${i + 1}`,
+              timeText: `${k.sec}s`,
+              label: `${k.attacker} → ${k.victim} (${k.weapon}${k.headshot ? ' 爆头' : ''})`,
+              banner: `#${i + 1} ${k.attacker} [${k.weapon}] ${k.victim} | R${r.round} ${k.sec}s`,
+            };
+          });
       }
 
       // custom_pov: record continuous POV of chosen player from startSec to endSec
@@ -1566,6 +1576,7 @@
         start_tick: Math.max(r.start_tick, r.freeze_end_tick + Math.round(startSec * TICK_RATE)),
         duration_sec: dur,
         player_name: targetPlayer.name,
+        player_steamid: targetPlayer.steamid || '',
         slug: `pov_${targetPlayer.team}_${Math.round(startSec)}s_${Math.round(endSec)}s`,
         timeText: `${startSec}s ~ ${endSec}s`,
         label: `[完整视角] ${targetPlayer.name} (${targetPlayer.team}) · 时长 ${dur.toFixed(1)}s`,

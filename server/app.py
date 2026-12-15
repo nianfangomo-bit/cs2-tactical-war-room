@@ -286,40 +286,50 @@ class ScoutHandler(BaseHTTPRequestHandler):
             try:
                 body = self._read_json_body()
                 action = body.get("action", "")
-                cmds = []
+                force_flag = bool(body.get("force", False))
                 if action == "goto_tick":
-                    tick = int(body.get("tick", 0))
-                    cmds.append(f"demo_gototick {max(0, tick)}")
-                    if body.get("player_name"):
-                        safe_name = str(body["player_name"]).replace('"', "")
-                        cmds.append(f'spec_player "{safe_name}"')
-                    if body.get("timescale") is not None:
-                        cmds.append(f"demo_timescale {float(body['timescale']):.2f}")
-                    if body.get("pause") is True:
-                        cmds.append("demo_pause")
-                    elif body.get("pause") is False:
-                        cmds.append("demo_resume")
-                elif action == "spec_player":
-                    safe_name = str(body.get("player_name", "")).replace('"', "")
-                    if safe_name:
-                        cmds.append(f'spec_player "{safe_name}"')
-                elif action == "pause":
+                    res = BRIDGE.goto_tick_and_spec(
+                        tick=int(body.get("tick", 0)),
+                        steamid=str(body.get("steamid", "")),
+                        player_name=str(body.get("player_name", "")),
+                        timescale=float(body["timescale"]) if body.get("timescale") is not None else None,
+                        pause=body.get("pause"),
+                        settle_sec=1.0,
+                        force=force_flag,
+                    )
+                    self._send_json(res)
+                    return
+                if action == "spec_player":
+                    res = BRIDGE.switch_to_first_person(
+                        steamid=str(body.get("steamid", "")),
+                        player_name=str(body.get("player_name", "")),
+                        force=force_flag,
+                        retries=2,
+                    )
+                    self._send_json(res)
+                    return
+
+                cmds = []
+                if action == "pause":
                     cmds.append("demo_pause")
                 elif action == "resume":
                     cmds.append("demo_resume")
                 elif action == "timescale":
                     cmds.append(f"demo_timescale {float(body.get('timescale', 1.0)):.2f}")
                 elif action == "playdemo":
-                    demo_path = str(body.get("path", "")).replace("\\", "/")
+                    demo_path = str(body.get("path", ""))
                     if demo_path:
-                        cmds.append(f'playdemo "{demo_path}"')
+                        staged = BRIDGE.stage_demo_for_playdemo(demo_path)
+                        cmds.append(f'playdemo "{staged}"')
+                        cmds.append("spec_autodirector 0")
+                        cmds.append("spec_overview_mode 0")
                 elif action == "raw":
                     cmds.append(str(body.get("cmd", "")))
                 else:
                     self._send_json({"ok": False, "error": f"Unknown action: {action}"}, status=400)
                     return
 
-                res = BRIDGE.send_commands(cmds, force=bool(body.get("force", False)))
+                res = BRIDGE.send_commands(cmds, force=force_flag)
                 self._send_json(res)
             except Exception as e:
                 self._send_json({"ok": False, "error": str(e)}, status=400)

@@ -58,6 +58,8 @@ class CS2SyncBridge:
 
         self._gsi_last_seen = 0.0
         self._gsi_state: Dict[str, Any] = {}
+        self._slot_by_steamid: Dict[str, int] = {}
+        self._slot_by_name: Dict[str, int] = {}
 
         self._subscribers: List[queue.Queue] = []
 
@@ -187,12 +189,110 @@ class CS2SyncBridge:
             "ts": now,
         }
 
+        # Build exact steamid -> observer_slot map from GSI allplayers
+        allplayers = payload.get("allplayers") or {}
+        slot_by_sid: Dict[str, int] = {}
+        slot_by_name: Dict[str, int] = {}
+        if isinstance(allplayers, dict):
+            for sid, pinfo in allplayers.items():
+                if not isinstance(pinfo, dict):
+                    continue
+                oslot = pinfo.get("observer_slot")
+                if isinstance(oslot, int):
+                    slot_by_sid[str(sid)] = oslot
+                    pname = str(pinfo.get("name", ""))
+                    if pname:
+                        slot_by_name[pname] = oslot
+
         with self._lock:
             self._gsi_last_seen = now
             self._gsi_state = parsed
+            if slot_by_sid:
+                self._slot_by_steamid = slot_by_sid
+                self._slot_by_name = slot_by_name
 
         if self.sync_mode in ("cs_to_web", "both"):
             self._broadcast("gsi", parsed)
+
+    def resolve_spec_target(self, steamid: str = "", player_name: str = "") -> str:
+        """Resolve CS2 spectator slot number (1..10) from GSI if available; fallback to quoted name."""
+        with self._lock:
+            oslot = None
+            if steamid and steamid in self._slot_by_steamid:
+                oslot = self._slot_by_steamid[steamid]
+            elif player_name and player_name in self._slot_by_name:
+                oslot = self._slot_by_name[player_name]
+        if oslot is not None:
+            # In CS2, observer_slot 0 corresponds to spec_player 10 (slot 1..9 -> 1..9)
+            return str(10 if oslot == 0 else oslot)
+        safe_name = str(player_name or "").replace('"', "").strip()
+        return f'"{safe_name}"' if safe_name else ""
+
+    def switch_to_first_person(self, steamid: str = "", player_name: str = "", force: bool = True, retries: int = 3) -> Dict[str, Any]:
+        """
+        Reliably lock CS2 camera onto target player's first-person POV:
+          1. Disable autodirector and close overview map
+          2. Target player by GSI observer_slot (immune to Chinese/Unicode names) or name fallback
+          3. Enforce spec_mode 1 (first-person) after a short settle delay
+          4. Verify via GSI observed_steamid and retry if needed
+        """
+        last_res: Dict[str, Any] = {"ok": False}
+        for attempt in range(max(1, retries)):
+            target = self.resolve_spec_target(steamid, player_name)
+            cmds = ["spec_autodirector 0", "spec_overview_mode 0"]
+            if target:
+                cmds.append(f"spec_player {target}")
+            last_res = self.send_commands(cmds, force=force)
+            time.sleep(0.22)
+            # Enforce first-person camera mode (1 = first-person in CS2)
+            self.send_commands(["spec_mode 1"], force=force)
+            time.sleep(0.22)
+
+            # Check GSI feedback if available
+            with self._lock:
+                gsi_alive = (time.time() - self._gsi_last_seen) < 10.0
+                obs_sid = self._gsi_state.get("observed_steamid", "")
+                obs_name = self._gsi_state.get("observed_name", "")
+            if not gsi_alive:
+                break
+            if (steamid and obs_sid == str(steamid)) or (player_name and obs_name == player_name):
+                break
+            # Fallback: try direct player name if slot didn't match, or wait slightly
+            if attempt == 1 and player_name:
+                safe_name = player_name.replace('"', "").strip()
+                if safe_name:
+                    self.send_commands([f'spec_player "{safe_name}"', "spec_mode 1"], force=force)
+                    time.sleep(0.25)
+        return last_res
+
+    def goto_tick_and_spec(
+        self,
+        tick: int,
+        steamid: str = "",
+        player_name: str = "",
+        timescale: Optional[float] = None,
+        pause: Optional[bool] = None,
+        settle_sec: float = 1.2,
+        force: bool = False,
+    ) -> Dict[str, Any]:
+        """Jump to demo tick FIRST, wait for CS2 to finish async seek, THEN lock first-person POV."""
+        if not force and self.sync_mode not in ("web_to_cs", "both"):
+            return {"ok": False, "skipped": True, "reason": f"sync_mode is {self.sync_mode}"}
+
+        pre_cmds = [f"demo_gototick {max(0, int(tick))}"]
+        if timescale is not None:
+            pre_cmds.append(f"demo_timescale {float(timescale):.2f}")
+        pre_cmds.append("demo_resume")
+        res = self.send_commands(pre_cmds, force=force)
+        if not res.get("ok"):
+            return res
+
+        time.sleep(max(0.4, settle_sec))
+        if steamid or player_name:
+            self.switch_to_first_person(steamid=steamid, player_name=player_name, force=force)
+        if pause is True:
+            self.send_command("demo_pause", force=force)
+        return {"ok": True}
 
     def get_status(self) -> Dict[str, Any]:
         now = time.time()

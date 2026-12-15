@@ -526,6 +526,12 @@ class FFmpegBatchRecorder:
     ):
         recorded_files: List[Path] = []
         try:
+            # 0. Ensure GSI config is installed automatically so CS2 reports exact observer_slot 1..10!
+            try:
+                self.bridge.install_gsi_cfg()
+            except Exception:
+                pass
+
             # 1. Connect netcon, or auto-launch CS2 with -netconport automatically!
             conn_res = self.bridge.connect_netcon()
             auto_launched = False
@@ -557,13 +563,18 @@ class FFmpegBatchRecorder:
                 with self._lock:
                     self._status["current_label"] = "CS2 已就绪，正在自动载入 Demo..."
                 staged = self.bridge.stage_demo_for_playdemo(demo_filepath)
-                self.bridge.send_commands([f'playdemo "{staged}"', "spec_show_xray 1"], force=True)
-                for sec in range(1, 13):
+                self.bridge.send_commands(
+                    [f'playdemo "{staged}"', "spec_autodirector 0", "spec_overview_mode 0", "spec_show_xray 1"],
+                    force=True,
+                )
+                for sec in range(1, 15):
                     with self._lock:
                         if self._stop_flag:
                             return
-                        self._status["current_label"] = f"正在等待 CS2 加载地图与 Demo ({sec}/12s)..."
+                        self._status["current_label"] = f"正在等待 CS2 加载地图与 Demo ({sec}/14s)..."
                     time.sleep(1.0)
+            else:
+                self.bridge.send_commands(["spec_autodirector 0", "spec_overview_mode 0", "spec_show_xray 1"], force=True)
 
             enc_args = pick_video_encoder(ffmpeg)
             font_opt = find_cjk_fontfile()
@@ -574,24 +585,34 @@ class FFmpegBatchRecorder:
                     if self._stop_flag:
                         break
                     self._status["current"] = idx
-                    self._status["current_label"] = f"正在录制 CS2 第一视角: {clip.get('label', f'#{idx}')}"
+                    self._status["current_label"] = f"正在切换第一视角并录制: {clip.get('label', f'#{idx}')}"
 
                 start_tick = int(clip["start_tick"])
                 duration_sec = float(clip.get("duration_sec", 4.8))
                 player_name = str(clip.get("player_name", "")).replace('"', "")
+                player_steamid = str(clip.get("player_steamid", ""))
                 safe_slug = "".join(c if c.isalnum() or c in ("_", "-") else "_" for c in clip.get("slug", f"clip_{idx}"))
                 out_file = out_dir / f"{idx:02d}_{safe_slug}.mp4"
 
+                # Step A: Seek slightly before start_tick so after settle + POV lock we are right at start_tick!
+                lead_ticks = int(64 * 1.4 * timescale)
+                seek_tick = max(0, start_tick - lead_ticks)
                 self.bridge.send_commands(
                     [
-                        f"demo_gototick {max(0, start_tick)}",
-                        f'spec_player "{player_name}"' if player_name else "",
+                        f"demo_gototick {seek_tick}",
                         f"demo_timescale {timescale:.2f}",
-                        "demo_pause",
+                        "demo_resume",
                     ],
                     force=True,
                 )
-                time.sleep(1.0)
+                # Step B: Wait for CS2 async seek to finish, THEN lock exact player first-person POV via GSI slot!
+                time.sleep(1.4)
+                self.bridge.switch_to_first_person(
+                    steamid=player_steamid,
+                    player_name=player_name,
+                    force=True,
+                    retries=3,
+                )
                 self.bridge.send_command("demo_resume", force=True)
 
                 banner_text = clip.get("banner", f"#{idx} {player_name}").replace(":", " ").replace("'", "").replace("%", "")
