@@ -626,7 +626,9 @@ class FFmpegBatchRecorder:
                 self.bridge.send_command("demo_resume", force=True)
                 time.sleep(0.15)
 
-                banner_text = clip.get("banner", f"#{idx} {player_name}").replace(":", " ").replace("'", "").replace("%", "")
+                import unicodedata
+                banner_text = unicodedata.normalize("NFKD", clip.get("banner", f"#{idx} {player_name}"))
+                banner_text = banner_text.replace(":", " ").replace("'", "").replace("%", "")
                 vf = (
                     f"scale=trunc(iw/2)*2:trunc(ih/2)*2,"
                     f"drawbox=x=0:y=0:w=iw:h=52:color=black@0.65:t=fill,"
@@ -638,6 +640,7 @@ class FFmpegBatchRecorder:
                 cmd = [
                     ffmpeg, "-y",
                     "-f", "gdigrab",
+                    "-draw_mouse", "0",
                     "-framerate", str(fps),
                     "-i", input_target,
                     "-t", f"{record_dur:.2f}",
