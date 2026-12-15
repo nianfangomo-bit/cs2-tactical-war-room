@@ -144,7 +144,7 @@ class TacticalRadar {
   }
 
   renderReplay(state) {
-    const { demo, round, currentTick, focusSteamId, options } = state;
+    const { demo, round, currentTick, focusSteamId, focusLineup, options } = state;
     if (!demo || !round) {
       this._drawMapBackground(null, null);
       this.lastRenderedPlayers = [];
@@ -257,46 +257,158 @@ class TacticalRadar {
       }
     }
 
-    // 2. Active grenades
+    // 2. In-flight grenades & selected lineup preview (from round.lineups)
+    const nadeStyleMap = {
+      smoke: { stroke: '#e2e8f0', fill: 'rgba(203, 213, 225, 0.56)', badge: '烟', text: '#0f172a' },
+      flash: { stroke: '#fef08a', fill: 'rgba(254, 249, 195, 0.78)', badge: '闪', text: '#854d0e' },
+      molotov: { stroke: '#fb923c', fill: 'rgba(239, 68, 68, 0.42)', badge: '火', text: '#fff7ed' },
+      he: { stroke: '#fb7185', fill: 'rgba(244, 63, 94, 0.45)', badge: '雷', text: '#fff1f2' },
+    };
+
+    if (options.showNades && round.lineups) {
+      for (const lu of round.lineups) {
+        const isPicked = focusLineup && focusLineup.tick === lu.tick && focusLineup.steamid === lu.steamid;
+        const detTick = lu.det_tick || (lu.tick + 64 * 1.8);
+        const inFlight = currentTick >= lu.tick && currentTick < detTick;
+        if (!inFlight && !isPicked) continue;
+
+        const pStart = this.worldToScreen(lu.x, lu.y, mapName);
+        const hasDet = lu.det_x !== undefined && lu.det_y !== undefined;
+        const pEnd = hasDet ? this.worldToScreen(lu.det_x, lu.det_y, mapName) : null;
+        const st = nadeStyleMap[lu.kind] || nadeStyleMap.smoke;
+
+        if (pStart && pEnd) {
+          ctx.save();
+          // Full dashed arc/line preview
+          ctx.setLineDash([5, 4]);
+          ctx.strokeStyle = isPicked ? '#fde047' : st.stroke;
+          ctx.globalAlpha = isPicked ? 0.9 : 0.65;
+          ctx.lineWidth = isPicked ? 2.4 : 1.7;
+          ctx.beginPath();
+          ctx.moveTo(pStart.sx, pStart.sy);
+          ctx.lineTo(pEnd.sx, pEnd.sy);
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          // Target landing crosshair dot
+          ctx.globalAlpha = isPicked ? 0.95 : 0.7;
+          ctx.strokeStyle = isPicked ? '#fde047' : st.stroke;
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.arc(pEnd.sx, pEnd.sy, isPicked ? 9 : 6, 0, Math.PI * 2);
+          ctx.stroke();
+
+          // Moving projectile dot while in flight
+          if (inFlight) {
+            const prog = Math.max(0, Math.min(1, (currentTick - lu.tick) / Math.max(1, detTick - lu.tick)));
+            const cx = pStart.sx + (pEnd.sx - pStart.sx) * prog;
+            const cy = pStart.sy + (pEnd.sy - pStart.sy) * prog;
+            ctx.globalAlpha = 1;
+            ctx.fillStyle = st.stroke;
+            ctx.shadowColor = st.stroke;
+            ctx.shadowBlur = 8;
+            ctx.beginPath();
+            ctx.arc(cx, cy, 5, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.shadowBlur = 0;
+            ctx.strokeStyle = '#0f172a';
+            ctx.lineWidth = 1.4;
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+      }
+    }
+
+    // 2b. Detonated / active grenades (smoke cloud, molotov fire, flash starburst, HE blast)
     if (options.showNades && round.grenades) {
       for (const g of round.grenades) {
-        if (currentTick < g.tick || currentTick > g.end_tick) continue;
+        const displayEnd = (g.kind === 'flash' || g.kind === 'he')
+          ? Math.max(g.end_tick, g.tick + Math.round(64 * 2.8))
+          : g.end_tick;
+        if (currentTick < g.tick || currentTick > displayEnd) continue;
         const sp = this.worldToScreen(g.x, g.y, mapName);
         if (!sp) continue;
-        const progress = (currentTick - g.tick) / Math.max(1, g.end_tick - g.tick);
+        const progress = (currentTick - g.tick) / Math.max(1, displayEnd - g.tick);
+        const scaleUnit = this.viewRect.size / 1024;
         ctx.save();
+
         if (g.kind === 'smoke') {
-          const radius = (this.viewRect.size / 1024) * 34;
-          const fade = progress > 0.85 ? (1 - progress) / 0.15 : 1;
-          ctx.fillStyle = `rgba(203, 213, 225, ${0.58 * fade})`;
-          ctx.strokeStyle = `rgba(248, 250, 252, ${0.85 * fade})`;
-          ctx.lineWidth = 1.5;
+          const radius = Math.max(18, scaleUnit * 36);
+          const fade = progress > 0.88 ? (1 - progress) / 0.12 : 1;
+          ctx.fillStyle = `rgba(226, 232, 240, ${0.56 * fade})`;
+          ctx.strokeStyle = `rgba(248, 250, 252, ${0.92 * fade})`;
+          ctx.lineWidth = 2;
           ctx.beginPath();
           ctx.arc(sp.sx, sp.sy, radius, 0, Math.PI * 2);
           ctx.fill();
           ctx.stroke();
-        } else if (g.kind === 'molotov') {
-          const radius = (this.viewRect.size / 1024) * 30;
-          ctx.fillStyle = 'rgba(239, 68, 68, 0.35)';
-          ctx.strokeStyle = 'rgba(249, 115, 22, 0.9)';
-          ctx.lineWidth = 1.8;
-          ctx.beginPath();
-          ctx.arc(sp.sx, sp.sy, radius, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.stroke();
-        } else if (g.kind === 'flash') {
-          const radius = (this.viewRect.size / 1024) * (14 + progress * 24);
-          ctx.fillStyle = `rgba(255, 255, 255, ${0.85 * (1 - progress)})`;
-          ctx.beginPath();
-          ctx.arc(sp.sx, sp.sy, radius, 0, Math.PI * 2);
-          ctx.fill();
-        } else if (g.kind === 'he') {
-          const radius = (this.viewRect.size / 1024) * (12 + progress * 28);
-          ctx.strokeStyle = `rgba(244, 63, 94, ${0.9 * (1 - progress)})`;
+
+          // Remaining time arc + badge
+          ctx.strokeStyle = `rgba(56, 189, 248, ${0.95 * fade})`;
           ctx.lineWidth = 2.5;
           ctx.beginPath();
-          ctx.arc(sp.sx, sp.sy, radius, 0, Math.PI * 2);
+          ctx.arc(sp.sx, sp.sy, radius + 3, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * (1 - progress));
           ctx.stroke();
+
+          ctx.fillStyle = `rgba(15, 23, 42, ${0.9 * fade})`;
+          ctx.font = 'bold 11px sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText('烟', sp.sx, sp.sy + 4);
+        } else if (g.kind === 'molotov') {
+          const radius = Math.max(16, scaleUnit * 32);
+          const pulse = 1 + 0.08 * Math.sin(currentTick * 0.25);
+          ctx.fillStyle = 'rgba(239, 68, 68, 0.42)';
+          ctx.strokeStyle = 'rgba(251, 146, 60, 0.96)';
+          ctx.lineWidth = 2.2;
+          ctx.beginPath();
+          ctx.arc(sp.sx, sp.sy, radius * pulse, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = '#fff7ed';
+          ctx.font = 'bold 11px sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText('火', sp.sx, sp.sy + 4);
+        } else if (g.kind === 'flash') {
+          const fade = 1 - progress;
+          const burstR = Math.max(12, scaleUnit * (14 + Math.min(1, progress * 3) * 26));
+          // Outer bright ring
+          ctx.fillStyle = `rgba(254, 249, 195, ${0.55 * fade})`;
+          ctx.strokeStyle = `rgba(250, 204, 21, ${0.98 * fade})`;
+          ctx.lineWidth = 2.2;
+          ctx.beginPath();
+          ctx.arc(sp.sx, sp.sy, burstR, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+
+          // 8-ray starburst
+          ctx.strokeStyle = `rgba(255, 255, 255, ${0.95 * fade})`;
+          ctx.lineWidth = 1.8;
+          for (let a = 0; a < 8; a++) {
+            const ang = (a * Math.PI) / 4;
+            ctx.beginPath();
+            ctx.moveTo(sp.sx + Math.cos(ang) * 5, sp.sy + Math.sin(ang) * 5);
+            ctx.lineTo(sp.sx + Math.cos(ang) * (burstR + 5), sp.sy + Math.sin(ang) * (burstR + 5));
+            ctx.stroke();
+          }
+          ctx.fillStyle = `rgba(113, 63, 18, ${Math.min(1, fade * 1.4)})`;
+          ctx.font = 'bold 11px sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText('闪', sp.sx, sp.sy + 4);
+        } else if (g.kind === 'he') {
+          const fade = 1 - progress;
+          const blastR = Math.max(14, scaleUnit * (14 + Math.min(1, progress * 3) * 30));
+          ctx.fillStyle = `rgba(244, 63, 94, ${0.38 * fade})`;
+          ctx.strokeStyle = `rgba(244, 63, 94, ${0.96 * fade})`;
+          ctx.lineWidth = 2.6;
+          ctx.beginPath();
+          ctx.arc(sp.sx, sp.sy, blastR, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = `rgba(255, 241, 242, ${Math.min(1, fade * 1.4)})`;
+          ctx.font = 'bold 11px sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText('雷', sp.sx, sp.sy + 4);
         }
         ctx.restore();
       }

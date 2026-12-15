@@ -13,6 +13,7 @@
     speed: 1.0,
     currentTick: 0,
     focusSteamId: null,
+    focusLineup: null,
     lastFrameTs: 0,
 
     // Display options
@@ -255,6 +256,7 @@
 
     state.activeRoundNum = roundNum;
     state.playing = false;
+    state.focusLineup = null;
     state.currentTick = r.freeze_end_tick;
     updatePlayBtn();
 
@@ -398,6 +400,20 @@
       m.style.left = `${Math.max(0, Math.min(100, pct))}%`;
       m.title = `${k.sec}s: ${k.attacker} 击杀 ${k.victim} (${k.weapon})`;
       m.addEventListener('click', () => jumpToKillReview(k));
+      wrap.appendChild(m);
+    }
+    for (const g of r.grenades || []) {
+      const pct = ((g.tick - r.start_tick) / span) * 100;
+      const m = document.createElement('div');
+      m.className = 'tl-marker nade';
+      m.style.left = `${Math.max(0, Math.min(100, pct))}%`;
+      const sec = ((g.tick - r.freeze_end_tick) / TICK_RATE).toFixed(1);
+      m.title = `${sec}s: ${g.thrower || ''} ${g.kind} 爆点`;
+      m.addEventListener('click', () => {
+        state.currentTick = g.tick;
+        $('timelineSlider').value = Math.round(state.currentTick);
+        updateHud();
+      });
       wrap.appendChild(m);
     }
     for (const b of r.bomb || []) {
@@ -544,11 +560,12 @@
     const r = getActiveRound();
     if (!r) return;
     if (state.viewMode !== 'replay') setViewMode('replay');
-    const targetTick = Math.max(r.start_tick, lu.tick - Math.round(TICK_RATE * 2.5));
+    const targetTick = Math.max(r.start_tick, lu.tick - Math.round(TICK_RATE * 2.0));
     state.currentTick = targetTick;
     state.speed = 0.5;
     state.playing = true;
     state.focusSteamId = lu.steamid || state.focusSteamId;
+    state.focusLineup = lu;
     updateSpeedBtns();
     updatePlayBtn();
     $('timelineSlider').value = state.currentTick;
@@ -940,6 +957,7 @@
         round,
         currentTick: state.currentTick,
         focusSteamId: state.focusSteamId,
+        focusLineup: state.focusLineup,
         options: state.options,
       });
     } else if ((state.viewMode === 'routes' || state.viewMode === 'grid') && demo) {

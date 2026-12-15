@@ -736,6 +736,7 @@ body.focus-canvas .right-panel {
 
 .tl-marker.kill { background: var(--danger); }
 .tl-marker.bomb { background: var(--accent); }
+.tl-marker.nade { background: #0ea5e9; width: 6px; height: 6px; top: 1px; }
 
 #timelineSlider { width: 100%; cursor: pointer; accent-color: var(--primary); margin: 0; }
 
