@@ -23,6 +23,10 @@ class TacticalRadar {
 
   _bindEvents() {
     window.addEventListener('resize', () => this.resize());
+    if (typeof ResizeObserver !== 'undefined' && this.canvas.parentElement) {
+      const ro = new ResizeObserver(() => this.resize());
+      ro.observe(this.canvas.parentElement);
+    }
     this.canvas.addEventListener('click', (e) => {
       if (!this.lastRenderedPlayers.length || !this.onPlayerClick) return;
       const rect = this.canvas.getBoundingClientRect();

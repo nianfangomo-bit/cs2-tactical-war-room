@@ -277,14 +277,14 @@ body.hud-mode #btnExitHud {
 .btn-sm { padding: 5px 10px; font-size: 12px; }
 .btn-xs { padding: 3px 8px; font-size: 11px; border-radius: 6px; }
 
-/* Workspace */
+/* Workspace with smooth collapsible sidebars & canvas zoom transition */
 .workspace {
   height: calc(100vh - 60px);
-  display: grid;
-  grid-template-columns: 268px 1fr 312px;
+  display: flex;
   gap: 12px;
   padding: 12px;
   overflow: hidden;
+  transition: gap 0.36s cubic-bezier(0.22, 1, 0.36, 1), padding 0.36s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .panel {
@@ -292,6 +292,66 @@ body.hud-mode #btnExitHud {
   flex-direction: column;
   gap: 10px;
   min-height: 0;
+  flex-shrink: 0;
+  transition:
+    width 0.38s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.28s ease,
+    transform 0.38s cubic-bezier(0.22, 1, 0.36, 1),
+    margin 0.38s cubic-bezier(0.22, 1, 0.36, 1);
+  overflow: hidden;
+}
+
+.left-panel { width: 268px; }
+.right-panel { width: 312px; }
+
+.center-stage {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  transition: transform 0.38s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Focus Canvas Mode: sidebars smoothly glide out & radar/grid expands smoothly */
+body.focus-canvas .workspace {
+  gap: 0;
+  padding: 10px 14px;
+}
+
+body.focus-canvas .left-panel {
+  width: 0;
+  opacity: 0;
+  transform: translateX(-28px) scale(0.96);
+  pointer-events: none;
+}
+
+body.focus-canvas .right-panel {
+  width: 0;
+  opacity: 0;
+  transform: translateX(28px) scale(0.96);
+  pointer-events: none;
+}
+
+/* Smooth view switch zoom-fade animation */
+@keyframes stageZoomIn {
+  0% { opacity: 0.35; transform: scale(0.965); }
+  100% { opacity: 1; transform: scale(1); }
+}
+
+.stage-anim {
+  animation: stageZoomIn 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Modal pop-in animation */
+@keyframes modalPop {
+  0% { opacity: 0; transform: scale(0.94) translateY(8px); }
+  100% { opacity: 1; transform: scale(1) translateY(0); }
+}
+
+.modal {
+  animation: modalPop 0.24s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .card {
@@ -417,13 +477,7 @@ body.hud-mode #btnExitHud {
 .badge-win-ct { color: var(--ct); font-weight: 700; font-size: 11px; }
 .badge-win-t { color: var(--t); font-weight: 700; font-size: 11px; }
 
-/* Center Stage */
-.center-stage {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  min-height: 0;
-}
+/* Center Stage inner helpers */
 
 .radar-toolbar {
   background: var(--surface);

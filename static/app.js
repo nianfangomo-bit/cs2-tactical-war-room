@@ -637,6 +637,14 @@
     $('timelineBar').classList.toggle('hidden', mode !== 'replay');
     $('roundGridStage').classList.toggle('hidden', mode !== 'grid');
 
+    // Trigger smooth zoom-fade animation on view change
+    const stageEl = mode === 'grid' ? $('roundGridStage') : $('radarStage');
+    if (stageEl) {
+      stageEl.classList.remove('stage-anim');
+      void stageEl.offsetWidth;
+      stageEl.classList.add('stage-anim');
+    }
+
     if (mode !== 'replay') {
       state.playing = false;
       updatePlayBtn();
@@ -1112,6 +1120,9 @@
       if (e.code === 'Space') {
         e.preventDefault();
         $('btnPlayPause').click();
+      } else if (e.code === 'KeyF') {
+        e.preventDefault();
+        $('btnFocusCanvas').click();
       } else if (e.code === 'ArrowLeft') {
         const r = getActiveRound();
         if (!r) return;
@@ -1216,6 +1227,16 @@
     });
     $('btnCs2Pause').addEventListener('click', () => cs2Control({ action: 'pause', force: true }));
     $('btnCs2Resume').addEventListener('click', () => cs2Control({ action: 'resume', force: true }));
+
+    // Focus Canvas Mode (smoothly hide/show sidebars so radar/grid zooms to full width)
+    const toggleFocusCanvas = (forceVal) => {
+      const next = typeof forceVal === 'boolean' ? forceVal : !document.body.classList.contains('focus-canvas');
+      document.body.classList.toggle('focus-canvas', next);
+      $('btnFocusCanvas').textContent = next ? '◧ 恢复侧栏 (F)' : '⛶ 专注大屏 (F)';
+      $('btnFocusCanvas').classList.toggle('btn-primary', next);
+      $('btnFocusCanvas').classList.toggle('btn-glass', !next);
+    };
+    $('btnFocusCanvas').addEventListener('click', () => toggleFocusCanvas());
 
     // Pure Mini-Map HUD Mode (for Picture-in-Picture / OBS)
     const setHudMode = (on) => {
@@ -1481,10 +1502,16 @@
     updateSyncUI();
     requestAnimationFrame(loop);
 
-    // Optional URL params: ?demo=mirage&view=replay|routes&sec=14&hud=1&tab=utils
+    // Optional URL params: ?demo=mirage&view=replay|routes|grid&sec=14&hud=1&focus=1&tab=utils
     if (params.get('hud') === '1') {
       document.body.classList.add('hud-mode');
       setTimeout(() => radar && radar.resize(), 40);
+    }
+    if (params.get('focus') === '1') {
+      document.body.classList.add('focus-canvas');
+      $('btnFocusCanvas').textContent = '◧ 恢复侧栏 (F)';
+      $('btnFocusCanvas').classList.add('btn-primary');
+      $('btnFocusCanvas').classList.remove('btn-glass');
     }
     const initTab = params.get('tab');
     if (initTab === 'utils') {
