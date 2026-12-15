@@ -1081,8 +1081,120 @@
       setTimeout(() => { $('btnCopyPracticeCfg').textContent = '复制脚本'; }, 1200);
     });
 
-    // FFmpeg Batch Recorder Modal
+    // FFmpeg Batch Recorder Modal (with Player + Time Range + Per-Clip Selection)
     let recPollTimer = null;
+    let recCurrentClips = [];
+
+    const populateRecPlayerSelect = () => {
+      const r = getActiveRound();
+      const sel = $('recPlayerSelect');
+      if (!r || !sel) return;
+      sel.innerHTML = '<option value="ALL">全部选手</option>';
+      for (const p of r.players || []) {
+        const opt = document.createElement('option');
+        opt.value = p.steamid;
+        opt.textContent = `[${p.team}] ${p.name}`;
+        sel.appendChild(opt);
+      }
+      const maxDur = Math.max(15, Math.ceil(r.duration_sec || 60));
+      $('recStartSec').value = 0;
+      $('recEndSec').value = maxDur;
+    };
+
+    const buildRecClipCandidates = () => {
+      const demo = getActiveDemo();
+      const r = getActiveRound();
+      if (!demo || !r) return [];
+      const scope = $('recScopeSelect').value;
+      const playerSid = $('recPlayerSelect').value;
+      const startSec = Math.max(0, Number($('recStartSec').value || 0));
+      const endSec = Math.max(startSec + 1, Number($('recEndSec').value || 60));
+
+      if (scope === 'utils') {
+        return (r.lineups || [])
+          .filter((lu) => {
+            if (playerSid !== 'ALL' && lu.steamid !== playerSid) return false;
+            return lu.sec >= startSec && lu.sec <= endSec;
+          })
+          .map((lu, i) => ({
+            checked: true,
+            start_tick: Math.max(r.start_tick, lu.tick - Math.round(TICK_RATE * 2.5)),
+            duration_sec: 5.0,
+            player_name: lu.thrower,
+            slug: `${lu.team}_${lu.kind}_${i + 1}`,
+            timeText: `${lu.sec}s`,
+            label: `${lu.thrower} · ${lu.kind_cn} [${lu.style}]`,
+            banner: `#${i + 1} ${lu.thrower} | ${lu.kind.toUpperCase()} (${lu.style}) | R${r.round} ${lu.sec}s`,
+          }));
+      }
+
+      if (scope === 'kills') {
+        return (r.kills || [])
+          .filter((k) => {
+            if (playerSid !== 'ALL' && k.attacker_steamid !== playerSid && k.victim_steamid !== playerSid) return false;
+            return k.sec >= startSec && k.sec <= endSec;
+          })
+          .map((k, i) => ({
+            checked: true,
+            start_tick: Math.max(r.start_tick, k.tick - Math.round(TICK_RATE * 3.0)),
+            duration_sec: 4.5,
+            player_name: playerSid !== 'ALL' && k.victim_steamid === playerSid ? k.victim : k.attacker,
+            slug: `kill_${i + 1}`,
+            timeText: `${k.sec}s`,
+            label: `${k.attacker} → ${k.victim} (${k.weapon}${k.headshot ? ' 爆头' : ''})`,
+            banner: `#${i + 1} ${k.attacker} [${k.weapon}] ${k.victim} | R${r.round} ${k.sec}s`,
+          }));
+      }
+
+      // custom_pov: record continuous POV of chosen player from startSec to endSec
+      const targetPlayer = playerSid !== 'ALL'
+        ? (r.players || []).find((p) => p.steamid === playerSid)
+        : (r.players || [])[0];
+      if (!targetPlayer) return [];
+      const dur = Math.min(45, Math.max(2, endSec - startSec));
+      return [{
+        checked: true,
+        start_tick: Math.max(r.start_tick, r.freeze_end_tick + Math.round(startSec * TICK_RATE)),
+        duration_sec: dur,
+        player_name: targetPlayer.name,
+        slug: `pov_${targetPlayer.team}_${Math.round(startSec)}s_${Math.round(endSec)}s`,
+        timeText: `${startSec}s ~ ${endSec}s`,
+        label: `[完整视角] ${targetPlayer.name} (${targetPlayer.team}) · 时长 ${dur.toFixed(1)}s`,
+        banner: `POV ${targetPlayer.name} (${targetPlayer.team}) | R${r.round} ${startSec}s-${endSec}s`,
+      }];
+    };
+
+    const renderRecClipList = () => {
+      recCurrentClips = buildRecClipCandidates();
+      const box = $('recClipList');
+      const updateCount = () => {
+        $('recClipCount').textContent = recCurrentClips.filter((c) => c.checked).length;
+      };
+      updateCount();
+      if (!recCurrentClips.length) {
+        box.innerHTML = '<div class="empty-tip">当前角色与时间段内没有符合条件的片段（可切换为「自定义时间段」直接录完整视角）</div>';
+        return;
+      }
+      box.innerHTML = '';
+      recCurrentClips.forEach((c, idx) => {
+        const row = document.createElement('label');
+        row.className = 'rec-clip-row';
+        row.innerHTML = `
+          <div class="rec-clip-left">
+            <input type="checkbox" ${c.checked ? 'checked' : ''} />
+            <strong>#${idx + 1}</strong>
+            <span>${c.label}</span>
+          </div>
+          <span class="hint" style="font-family:var(--mono);flex-shrink:0;">${c.timeText}</span>
+        `;
+        row.querySelector('input').addEventListener('change', (e) => {
+          c.checked = e.target.checked;
+          updateCount();
+        });
+        box.appendChild(row);
+      });
+    };
+
     const pollRecordStatus = async () => {
       try {
         const res = await fetch('/api/tactics/record-status');
@@ -1108,41 +1220,24 @@
 
     $('btnOpenRecordModal').addEventListener('click', () => {
       $('recordModal').classList.remove('hidden');
+      populateRecPlayerSelect();
+      renderRecClipList();
       pollRecordStatus();
     });
     $('btnCloseRecordModal').addEventListener('click', () => $('recordModal').classList.add('hidden'));
+    ['recScopeSelect', 'recPlayerSelect', 'recStartSec', 'recEndSec'].forEach((id) => {
+      $(id).addEventListener('change', renderRecClipList);
+      $(id).addEventListener('input', renderRecClipList);
+    });
 
     $('btnStartBatchRecord').addEventListener('click', async () => {
       const demo = getActiveDemo();
       const r = getActiveRound();
       if (!demo || !r) return;
-      const scope = $('recScopeSelect').value;
       const timescale = Number($('recSpeedSelect').value || 1);
-      let clips = [];
-      if (scope.startsWith('utils')) {
-        const tf = scope === 'utils_t' ? 'T' : (scope === 'utils_ct' ? 'CT' : 'ALL');
-        clips = (r.lineups || [])
-          .filter((lu) => tf === 'ALL' || lu.team === tf)
-          .map((lu, i) => ({
-            start_tick: Math.max(0, lu.tick - Math.round(TICK_RATE * 2.5)),
-            duration_sec: 5.0,
-            player_name: lu.thrower,
-            slug: `${lu.team}_${lu.kind}_${i + 1}`,
-            label: `#${i + 1} ${lu.thrower} ${lu.kind_cn} (${lu.style})`,
-            banner: `#${i + 1} ${lu.thrower} | ${lu.kind.toUpperCase()} (${lu.style}) | R${r.round} ${lu.sec}s`,
-          }));
-      } else {
-        clips = (r.kills || []).map((k, i) => ({
-          start_tick: Math.max(0, k.tick - Math.round(TICK_RATE * 3.0)),
-          duration_sec: 4.5,
-          player_name: k.attacker,
-          slug: `kill_${i + 1}`,
-          label: `#${i + 1} ${k.attacker} -> ${k.victim}`,
-          banner: `#${i + 1} ${k.attacker} [${k.weapon}] ${k.victim} | R${r.round} ${k.sec}s`,
-        }));
-      }
+      const clips = recCurrentClips.filter((c) => c.checked);
       if (!clips.length) {
-        $('recResultMsg').textContent = '当前筛选范围下没有可录制的片段';
+        $('recResultMsg').textContent = '请至少勾选一条待录制片段';
         $('recResultMsg').classList.add('err');
         return;
       }
@@ -1249,6 +1344,12 @@
               renderPlayersPanel();
               updateHud();
             }
+          }
+          const openModal = params.get('modal');
+          if (openModal === 'cfg') {
+            $('btnOpenCfgModal').click();
+          } else if (openModal === 'record') {
+            $('btnOpenRecordModal').click();
           }
         }
       } catch (e) {

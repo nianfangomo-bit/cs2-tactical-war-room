@@ -336,36 +336,64 @@
   <div class="modal-backdrop hidden" id="recordModal">
     <div class="modal modal-lg">
       <div class="modal-head">
-        <h3>🎬 FFmpeg 批量录制战术教学视频 (.mp4)</h3>
+        <h3>🎬 FFmpeg 精准批量录制战术视频 (.mp4)</h3>
         <button class="btn btn-xs btn-glass" id="btnCloseRecordModal">关闭</button>
       </div>
       <div class="modal-body">
         <div class="sync-status-grid">
           <div class="status-card">
-            <div class="sc-label">录制范围</div>
-            <select id="recScopeSelect" class="select-sm">
-              <option value="utils_all">本回合全部道具 (烟/闪/火/雷)</option>
-              <option value="utils_t">仅 T 方道具</option>
-              <option value="utils_ct">仅 CT 方道具</option>
-              <option value="kills">本回合全部交火切片</option>
-            </select>
-            <div class="sc-sub">倍速:
-              <select id="recSpeedSelect" class="select-sm">
+            <div class="sc-label">精准筛选条件</div>
+            <div class="rec-filter-row">
+              <span>内容</span>
+              <select id="recScopeSelect" class="select-sm" style="flex:1;">
+                <option value="utils">回合道具 (烟/闪/火/雷)</option>
+                <option value="kills">回合交火切片 (击杀前3s)</option>
+                <option value="custom_pov">自定义时间段 (完整第一视角)</option>
+              </select>
+            </div>
+            <div class="rec-filter-row">
+              <span>角色</span>
+              <select id="recPlayerSelect" class="select-sm" style="flex:1;">
+                <option value="ALL">全部选手</option>
+              </select>
+            </div>
+            <div class="rec-filter-row">
+              <span>时间</span>
+              <input type="number" id="recStartSec" class="input-inline" value="0" min="0" max="180" step="1" />
+              <span>s ~</span>
+              <input type="number" id="recEndSec" class="input-inline" value="60" min="1" max="180" step="1" />
+              <span>s</span>
+            </div>
+            <div class="rec-filter-row">
+              <span>倍速</span>
+              <select id="recSpeedSelect" class="select-sm" style="flex:1;">
                 <option value="1">1.0x 原速</option>
                 <option value="0.5">0.5x 慢放看细节</option>
               </select>
             </div>
           </div>
+
           <div class="status-card">
             <div class="sc-label">FFmpeg &amp; 录制状态</div>
             <div class="sc-val" id="recStateText">就绪</div>
             <div class="sc-sub" id="recProgressText">自动驱动 CS2 切视角录屏并压字幕拼接成合集</div>
+            <div class="local-dir-row" style="margin-top:auto;">
+              <button class="btn btn-primary" id="btnStartBatchRecord" style="flex:1;">开始无人值守批量录制</button>
+              <button class="btn btn-outline hidden" id="btnStopBatchRecord">停止</button>
+            </div>
           </div>
         </div>
-        <div class="local-dir-row">
-          <button class="btn btn-primary" id="btnStartBatchRecord">开始无人值守批量录制</button>
-          <button class="btn btn-outline hidden" id="btnStopBatchRecord">停止录制</button>
+
+        <div>
+          <div class="card-head" style="margin-bottom:6px;">
+            <h3>待录制片段清单 (<span id="recClipCount">0</span> 条已选)</h3>
+            <span class="hint">可逐条勾选或取消</span>
+          </div>
+          <div class="rec-clip-list" id="recClipList">
+            <div class="empty-tip">暂无符合条件的片段</div>
+          </div>
         </div>
+
         <div class="status-msg" id="recResultMsg"></div>
       </div>
     </div>
