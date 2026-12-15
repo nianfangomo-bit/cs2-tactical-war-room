@@ -750,7 +750,7 @@
         const raw = p.points || [];
         if (raw.length < 2) continue;
 
-        // Smooth interpolated head at exact maxSec
+        // Smooth interpolated head & real player yaw at exact maxSec
         const pts = [];
         for (let i = 0; i < raw.length; i++) {
           if (raw[i][3] <= maxSec) {
@@ -760,11 +760,15 @@
               const p0 = raw[i - 1];
               const p1 = raw[i];
               const ratio = (maxSec - p0[3]) / Math.max(0.001, p1[3] - p0[3]);
+              const interpYaw = (p0.length >= 5 && p1.length >= 5)
+                ? TacticalRadar.lerpAngleDeg(p0[4], p1[4], ratio)
+                : undefined;
               pts.push([
                 p0[0] + (p1[0] - p0[0]) * ratio,
                 p0[1] + (p1[1] - p0[1]) * ratio,
                 p0[2] + (p1[2] - p0[2]) * ratio,
                 maxSec,
+                interpYaw,
               ]);
             }
             break;
@@ -796,24 +800,39 @@
         ctx.stroke();
 
         if (last) {
+          const lastPt = pts[pts.length - 1];
+          const hasRealYaw = lastPt && lastPt.length >= 5 && typeof lastPt[4] === 'number';
+          const aimRad = hasRealYaw
+            ? (-lastPt[4] * Math.PI) / 180
+            : (prev ? Math.atan2(last.sy - prev.sy, last.sx - prev.sx) : null);
+
+          if (aimRad !== null) {
+            ctx.beginPath();
+            ctx.moveTo(last.sx, last.sy);
+            ctx.arc(last.sx, last.sy, 16, aimRad - 0.34, aimRad + 0.34);
+            ctx.closePath();
+            ctx.fillStyle = p.team === 'CT' ? 'rgba(56, 189, 248, 0.22)' : 'rgba(245, 158, 11, 0.22)';
+            ctx.fill();
+          }
+
           ctx.fillStyle = color;
           ctx.beginPath();
-          ctx.arc(last.sx, last.sy, 3.4, 0, Math.PI * 2);
+          ctx.arc(last.sx, last.sy, 3.6, 0, Math.PI * 2);
           ctx.fill();
           ctx.strokeStyle = '#ffffff';
           ctx.lineWidth = 1.2;
           ctx.stroke();
-          if (prev) {
-            const ang = Math.atan2(last.sy - prev.sy, last.sx - prev.sx);
-            const len = 6;
+
+          if (aimRad !== null) {
+            const tip = 8.5;
+            const base = 4.2;
             ctx.beginPath();
-            ctx.moveTo(last.sx, last.sy);
-            ctx.lineTo(last.sx - len * Math.cos(ang - 0.45), last.sy - len * Math.sin(ang - 0.45));
-            ctx.moveTo(last.sx, last.sy);
-            ctx.lineTo(last.sx - len * Math.cos(ang + 0.45), last.sy - len * Math.sin(ang + 0.45));
-            ctx.strokeStyle = '#ffffff';
-            ctx.lineWidth = 1.3;
-            ctx.stroke();
+            ctx.moveTo(last.sx + Math.cos(aimRad) * tip, last.sy + Math.sin(aimRad) * tip);
+            ctx.lineTo(last.sx + Math.cos(aimRad - 0.45) * base, last.sy + Math.sin(aimRad - 0.45) * base);
+            ctx.lineTo(last.sx + Math.cos(aimRad + 0.45) * base, last.sy + Math.sin(aimRad + 0.45) * base);
+            ctx.closePath();
+            ctx.fillStyle = '#ffffff';
+            ctx.fill();
           }
         }
         ctx.restore();

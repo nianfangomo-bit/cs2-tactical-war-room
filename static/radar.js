@@ -139,7 +139,7 @@ class TacticalRadar {
   }
 
   static lerpAngleDeg(a, b, t) {
-    let diff = ((b - a + 540) % 360) - 180;
+    const diff = ((((b - a) % 360) + 540) % 360) - 180;
     return a + diff * t;
   }
 
@@ -555,13 +555,20 @@ class TacticalRadar {
         ctx.stroke();
       }
 
-      // Aim direction nose tick
+      // Crisp CS2 broadcast-style solid directional pointer triangle outside player circle
       const rad = (-p.yaw * Math.PI) / 180;
+      const tipDist = radius + 7.5;
+      const baseDist = radius + 1.5;
+      const spread = 0.42;
       ctx.beginPath();
-      ctx.moveTo(sp.sx + Math.cos(rad) * (radius - 1), sp.sy + Math.sin(rad) * (radius - 1));
-      ctx.lineTo(sp.sx + Math.cos(rad) * (radius + 5), sp.sy + Math.sin(rad) * (radius + 5));
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 2;
+      ctx.moveTo(sp.sx + Math.cos(rad) * tipDist, sp.sy + Math.sin(rad) * tipDist);
+      ctx.lineTo(sp.sx + Math.cos(rad - spread) * baseDist, sp.sy + Math.sin(rad - spread) * baseDist);
+      ctx.lineTo(sp.sx + Math.cos(rad + spread) * baseDist, sp.sy + Math.sin(rad + spread) * baseDist);
+      ctx.closePath();
+      ctx.fillStyle = isFocus ? '#fde047' : '#ffffff';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(15, 23, 42, 0.85)';
+      ctx.lineWidth = 1;
       ctx.stroke();
 
       // Name label
@@ -667,7 +674,7 @@ class TacticalRadar {
       const raw = item.points || [];
       if (raw.length < 2) return;
 
-      // Collect points up to maxSec + smooth interpolated head point at exact maxSec
+      // Collect points up to maxSec + smooth interpolated head point & real yaw at exact maxSec
       const pts = [];
       for (let i = 0; i < raw.length; i++) {
         if (raw[i][3] <= maxSec) {
@@ -677,11 +684,15 @@ class TacticalRadar {
             const p0 = raw[i - 1];
             const p1 = raw[i];
             const ratio = (maxSec - p0[3]) / Math.max(0.001, p1[3] - p0[3]);
+            const interpYaw = (p0.length >= 5 && p1.length >= 5)
+              ? TacticalRadar.lerpAngleDeg(p0[4], p1[4], ratio)
+              : undefined;
             pts.push([
               p0[0] + (p1[0] - p0[0]) * ratio,
               p0[1] + (p1[1] - p0[1]) * ratio,
               p0[2] + (p1[2] - p0[2]) * ratio,
               maxSec,
+              interpYaw,
             ]);
           }
           break;
@@ -725,25 +736,48 @@ class TacticalRadar {
       ctx.stroke();
       ctx.shadowBlur = 0;
 
-      // Draw endpoint dot + direction arrow
+      // Draw endpoint dot + REAL player aim FOV cone & directional pointer (using real yaw!)
       if (lastSp) {
-        const endColor = soloPlayer ? strokeColor : (isFocus ? '#fbbf24' : `rgba(${baseColor}, ${Math.min(1, alpha + 0.35)})`);
-        ctx.fillStyle = endColor;
-        ctx.beginPath();
-        ctx.arc(lastSp.sx, lastSp.sy, (soloPlayer || isFocus) ? 4.5 : 3.2, 0, Math.PI * 2);
-        ctx.fill();
+        const lastPt = pts[pts.length - 1];
+        const hasRealYaw = lastPt && lastPt.length >= 5 && typeof lastPt[4] === 'number';
+        const aimRad = hasRealYaw
+          ? (-lastPt[4] * Math.PI) / 180
+          : (prevSp ? Math.atan2(lastSp.sy - prevSp.sy, lastSp.sx - prevSp.sx) : null);
 
-        if (prevSp) {
-          const ang = Math.atan2(lastSp.sy - prevSp.sy, lastSp.sx - prevSp.sx);
-          const len = 7.5;
+        const endColor = soloPlayer ? strokeColor : (isFocus ? '#fbbf24' : `rgba(${baseColor}, ${Math.min(1, alpha + 0.35)})`);
+
+        // Real aim FOV cone at endpoint
+        if (aimRad !== null) {
+          const coneLen = (soloPlayer || isFocus) ? 32 : 20;
           ctx.beginPath();
           ctx.moveTo(lastSp.sx, lastSp.sy);
-          ctx.lineTo(lastSp.sx - len * Math.cos(ang - 0.45), lastSp.sy - len * Math.sin(ang - 0.45));
-          ctx.moveTo(lastSp.sx, lastSp.sy);
-          ctx.lineTo(lastSp.sx - len * Math.cos(ang + 0.45), lastSp.sy - len * Math.sin(ang + 0.45));
-          ctx.strokeStyle = endColor;
-          ctx.lineWidth = 1.9;
-          ctx.stroke();
+          ctx.arc(lastSp.sx, lastSp.sy, coneLen, aimRad - 0.32, aimRad + 0.32);
+          ctx.closePath();
+          ctx.fillStyle = soloPlayer ? 'rgba(255, 255, 255, 0.16)' : `rgba(${baseColor}, 0.20)`;
+          ctx.fill();
+        }
+
+        // Endpoint circle
+        const rDot = (soloPlayer || isFocus) ? 5 : 3.8;
+        ctx.fillStyle = endColor;
+        ctx.beginPath();
+        ctx.arc(lastSp.sx, lastSp.sy, rDot, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.3;
+        ctx.stroke();
+
+        // Crisp solid aim direction triangle pointing along real player yaw
+        if (aimRad !== null) {
+          const tip = rDot + 6.5;
+          const base = rDot + 1;
+          ctx.beginPath();
+          ctx.moveTo(lastSp.sx + Math.cos(aimRad) * tip, lastSp.sy + Math.sin(aimRad) * tip);
+          ctx.lineTo(lastSp.sx + Math.cos(aimRad - 0.45) * base, lastSp.sy + Math.sin(aimRad - 0.45) * base);
+          ctx.lineTo(lastSp.sx + Math.cos(aimRad + 0.45) * base, lastSp.sy + Math.sin(aimRad + 0.45) * base);
+          ctx.closePath();
+          ctx.fillStyle = '#ffffff';
+          ctx.fill();
         }
 
         if (soloPlayer) {

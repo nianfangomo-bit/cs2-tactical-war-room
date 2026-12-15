@@ -154,7 +154,7 @@ def parse_demo_file(demo_path: str, cache_dir: str, force: bool = False) -> Dict
         raise FileNotFoundError(f"Demo file not found: {demo_path}")
 
     stat = path_obj.stat()
-    cache_key_raw = f"{path_obj.resolve()}|{stat.st_size}|{int(stat.st_mtime)}|v5"
+    cache_key_raw = f"{path_obj.resolve()}|{stat.st_size}|{int(stat.st_mtime)}|v6"
     demo_id = hashlib.md5(cache_key_raw.encode("utf-8")).hexdigest()[:12]
     cache_file = Path(cache_dir) / f"{demo_id}.json"
 
@@ -437,12 +437,12 @@ def parse_demo_file(demo_path: str, cache_dir: str, force: bool = False) -> Dict
                     pr["armor"],
                 ])
 
-                # Record opening route point
+                # Record opening route point with real player yaw
                 if pr["alive"] and r_freeze <= t <= opening_end_tick:
                     lt = last_path_tick.get(sid, -999999)
                     if t - lt >= 16:  # every 0.25s
                         sec = round((t - r_freeze) / TICK_RATE, 2)
-                        opening_paths.setdefault(sid, []).append([pr["x"], pr["y"], pr["z"], sec])
+                        opening_paths.setdefault(sid, []).append([pr["x"], pr["y"], pr["z"], sec, pr["yaw"]])
                         last_path_tick[sid] = t
 
             frames_compact.append([t, compact_players])
