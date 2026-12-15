@@ -122,7 +122,7 @@ class ScoutHandler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
-        if rel_path.startswith("maps/"):
+        if rel_path.startswith("maps/") and rel_path.endswith(".png"):
             self.send_header("Cache-Control", "public, max-age=86400")
         else:
             self.send_header("Cache-Control", "no-cache")

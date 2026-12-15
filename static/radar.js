@@ -11,6 +11,7 @@ class TacticalRadar {
 
     this.viewRect = { x: 0, y: 0, size: 512 };
     this.lastRenderedPlayers = [];
+    this.fallbackBounds = {}; // auto-computed bounds for custom/workshop maps without map-data entry
 
     this._bindEvents();
     this.resize();
@@ -82,8 +83,35 @@ class TacticalRadar {
     return img;
   }
 
+  ensureFallbackBounds(demo) {
+    if (!demo || !demo.map_name || this.mapData[demo.map_name]) return;
+    if (this.fallbackBounds[demo.map_name]) return;
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (const r of demo.rounds || []) {
+      for (const fr of r.frames || []) {
+        for (const p of fr[1] || []) {
+          if (p[6] !== 1) continue;
+          if (p[1] < minX) minX = p[1];
+          if (p[1] > maxX) maxX = p[1];
+          if (p[2] < minY) minY = p[2];
+          if (p[2] > maxY) maxY = p[2];
+        }
+      }
+    }
+    if (isFinite(minX) && maxX > minX && maxY > minY) {
+      const span = Math.max(maxX - minX, maxY - minY) * 1.18;
+      const cx = (minX + maxX) / 2;
+      const cy = (minY + maxY) / 2;
+      this.fallbackBounds[demo.map_name] = {
+        pos_x: cx - span / 2,
+        pos_y: cy + span / 2,
+        scale: span / 1024,
+      };
+    }
+  }
+
   worldToScreen(wx, wy, mapName) {
-    const cfg = this.mapData[mapName];
+    const cfg = this.mapData[mapName] || this.fallbackBounds[mapName];
     if (!cfg) return null;
     const rx = (wx - cfg.pos_x) / cfg.scale;
     const ry = (cfg.pos_y - wy) / cfg.scale;
@@ -131,6 +159,13 @@ class TacticalRadar {
       ctx.drawImage(img, x, y, size, size);
       return true;
     }
+    if (img && img.failed) {
+      ctx.fillStyle = 'rgba(148, 163, 184, 0.72)';
+      ctx.font = '12px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(`未收录 ${mapName} 底图，已自动启用坐标投影`, w / 2, y + 20);
+      return false;
+    }
     ctx.fillStyle = '#94a3b8';
     ctx.font = '13px sans-serif';
     ctx.textAlign = 'center';
@@ -150,6 +185,7 @@ class TacticalRadar {
       this.lastRenderedPlayers = [];
       return;
     }
+    this.ensureFallbackBounds(demo);
 
     const frames = round.frames || [];
     if (!frames.length) return;
