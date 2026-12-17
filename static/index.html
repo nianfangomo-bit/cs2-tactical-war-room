@@ -711,15 +711,26 @@
           </div>
           <div class="status-msg" id="cloneStatusMsg" style="margin-top:0;"></div>
 
-          <div class="review-video-wrap hidden" id="cloneVideoWrap" style="max-height:270px;">
-            <video id="clonePreviewVideo" controls playsinline></video>
+          <div id="cloneStudySection" class="hidden" style="display:flex;flex-direction:column;gap:7px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+              <select id="clonePackSelect" class="select-sm" style="max-width:290px;"></select>
+              <div class="speed-group" id="cloneStudySpeed">
+                <button class="speed-btn" data-rate="0.25">0.25x</button>
+                <button class="speed-btn" data-rate="0.5">0.5x</button>
+                <button class="speed-btn active" data-rate="1">1x</button>
+              </div>
+            </div>
+            <div class="dojo-controls-bar" id="clonePovTabs"></div>
+            <div class="review-video-wrap" id="cloneVideoWrap" style="max-height:310px;">
+              <video id="clonePreviewVideo" controls playsinline></video>
+            </div>
           </div>
         </div>
       </div>
     </div>
   </div>
 
-  <script src="/radar.js?v=12"></script>
-  <script src="/app.js?v=12"></script>
+  <script src="/radar.js?v=13"></script>
+  <script src="/app.js?v=13"></script>
 </body>
 </html>

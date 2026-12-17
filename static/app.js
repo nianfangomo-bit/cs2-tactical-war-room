@@ -2868,6 +2868,91 @@
       loadCloneBlueprint(initR);
     };
 
+    let cloneSavedPacks = [];
+    let clonePlayRate = 1.0;
+
+    const loadCloneVideoPath = (filePath) => {
+      if (!filePath) return;
+      const vid = $('clonePreviewVideo');
+      const prevTime = vid.currentTime || 0;
+      vid.src = `/api/tactics/preview-video?path=${encodeURIComponent(filePath)}&t=${Date.now()}`;
+      vid.onloadedmetadata = () => {
+        vid.playbackRate = clonePlayRate;
+        if (prevTime > 0 && prevTime < vid.duration - 0.5) {
+          vid.currentTime = prevTime;
+        }
+      };
+      vid.load();
+    };
+
+    const renderClonePackStudy = (pack) => {
+      const sec = $('cloneStudySection');
+      if (!pack) {
+        sec.classList.add('hidden');
+        return;
+      }
+      sec.classList.remove('hidden');
+      lastCloneOutputDir = pack.dir || lastCloneOutputDir;
+      $('btnOpenCloneDir').classList.toggle('hidden', !lastCloneOutputDir);
+
+      const tabs = [];
+      if (pack.six_grid_video) tabs.push({ label: '6 宫格总览', path: pack.six_grid_video });
+      for (const p of (pack.pov_videos || [])) {
+        tabs.push({ label: p.label, path: p.path });
+      }
+      if (pack.radar_video) tabs.push({ label: '2D 全局雷达', path: pack.radar_video });
+
+      const tabBox = $('clonePovTabs');
+      tabBox.innerHTML = '';
+      tabs.forEach((t, idx) => {
+        const b = document.createElement('button');
+        b.className = 'btn btn-xs ' + (idx === 0 ? 'btn-primary' : 'btn-glass');
+        b.textContent = t.label;
+        b.addEventListener('click', () => {
+          tabBox.querySelectorAll('button').forEach((x) => {
+            x.classList.remove('btn-primary');
+            x.classList.add('btn-glass');
+          });
+          b.classList.remove('btn-glass');
+          b.classList.add('btn-primary');
+          loadCloneVideoPath(t.path);
+        });
+        tabBox.appendChild(b);
+      });
+      if (tabs.length) {
+        const vid = $('clonePreviewVideo');
+        vid.currentTime = 0;
+        loadCloneVideoPath(tabs[0].path);
+      }
+    };
+
+    const refreshSavedClonePacks = async (selectDir = '') => {
+      try {
+        const res = await fetch('/api/tactics/team-packs');
+        const data = await res.json();
+        cloneSavedPacks = data.packs || [];
+        const sel = $('clonePackSelect');
+        sel.innerHTML = '';
+        if (!cloneSavedPacks.length) {
+          $('cloneStudySection').classList.add('hidden');
+          return;
+        }
+        cloneSavedPacks.forEach((pk, idx) => {
+          const opt = document.createElement('option');
+          opt.value = String(idx);
+          opt.textContent = `已录战术包: ${pk.name}`;
+          sel.appendChild(opt);
+        });
+        let pickIdx = 0;
+        if (selectDir) {
+          const fi = cloneSavedPacks.findIndex((p) => p.dir === selectDir);
+          if (fi >= 0) pickIdx = fi;
+        }
+        sel.value = String(pickIdx);
+        renderClonePackStudy(cloneSavedPacks[pickIdx]);
+      } catch (e) {}
+    };
+
     const pollCloneStatus = async () => {
       try {
         const res = await fetch('/api/tactics/record-status');
@@ -2879,15 +2964,12 @@
           lastCloneOutputDir = st.output_dir;
           $('btnOpenCloneDir').classList.remove('hidden');
         }
-        if (st.six_grid_video && !st.running) {
-          $('cloneVideoWrap').classList.remove('hidden');
-          const vid = $('clonePreviewVideo');
-          vid.src = `/api/tactics/preview-video?path=${encodeURIComponent(st.six_grid_video)}&t=${Date.now()}`;
-          vid.load();
-        }
         if (!st.running && clonePollTimer) {
           clearInterval(clonePollTimer);
           clonePollTimer = null;
+          if (st.done && !st.error) {
+            refreshSavedClonePacks(st.output_dir || '');
+          }
         }
       } catch (e) {}
     };
@@ -2897,6 +2979,21 @@
       const curR = getActiveRound();
       if (curR) cloneSelectedRound = curR.round;
       refreshCloneClusters();
+      refreshSavedClonePacks();
+    });
+    $('clonePackSelect').addEventListener('change', () => {
+      const idx = Number($('clonePackSelect').value || 0);
+      renderClonePackStudy(cloneSavedPacks[idx]);
+    });
+    document.querySelectorAll('#cloneStudySpeed .speed-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        clonePlayRate = Number(btn.dataset.rate || 1);
+        document.querySelectorAll('#cloneStudySpeed .speed-btn').forEach((b) =>
+          b.classList.toggle('active', b === btn)
+        );
+        const vid = $('clonePreviewVideo');
+        if (vid) vid.playbackRate = clonePlayRate;
+      });
     });
     $('btnCloseCloneModal').addEventListener('click', () => {
       $('cloneModal').classList.add('hidden');
@@ -2930,7 +3027,6 @@
       $('cloneStatusMsg').textContent = '正在启动 5 人第一视角战术包录制...';
       $('cloneStatusMsg').classList.remove('err');
       $('btnOpenCloneDir').classList.add('hidden');
-      $('cloneVideoWrap').classList.add('hidden');
       const res = await fetch('/api/tactics/team-clone-start', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

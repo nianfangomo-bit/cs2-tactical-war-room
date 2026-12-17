@@ -192,6 +192,39 @@ class ScoutHandler(BaseHTTPRequestHandler):
             self._serve_video_file(Path(u["video_path"]))
             return
 
+        if path == "/api/tactics/team-packs":
+            packs = []
+            if EXPORTS_DIR.exists():
+                for d in sorted(EXPORTS_DIR.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
+                    if not d.is_dir() or "5人战术包" not in d.name:
+                        continue
+                    mp4s = sorted(d.glob("*.mp4"), key=lambda p: p.name)
+                    if not mp4s:
+                        continue
+                    six_v = ""
+                    radar_v = ""
+                    povs = []
+                    for f in mp4s:
+                        if "6宫格" in f.name:
+                            six_v = str(f)
+                        elif "2D雷达" in f.name:
+                            radar_v = str(f)
+                        elif "_1P.mp4" in f.name:
+                            # e.g. 01_1号位_dev1ce133_1P.mp4 -> 1号位 dev1ce133
+                            stem = f.stem
+                            parts = stem.split("_")
+                            lbl = " ".join(parts[1:-1]) if len(parts) >= 3 else stem
+                            povs.append({"label": lbl, "path": str(f)})
+                    packs.append({
+                        "name": d.name,
+                        "dir": str(d),
+                        "six_grid_video": six_v,
+                        "radar_video": radar_v,
+                        "pov_videos": povs,
+                    })
+            self._send_json({"packs": packs[:20]})
+            return
+
         if path == "/api/tactics/preview-video":
             raw_p = qs.get("path", [""])[0]
             if not raw_p:
