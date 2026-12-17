@@ -393,14 +393,16 @@ class DojoPracticeManager:
 
         clean_name = str(u.get("name", kind_cn)).replace('"', "").replace(";", "")
         cmds = [
-            f"setpos {x:.2f} {y:.2f} {z:.2f}",
+            f"setpos_exact {x:.2f} {y:.2f} {z:.2f}",
             f"setang {ang_p:.2f} {ang_y:.2f} 0.00",
             f"give {weapon_give}",
-            slot_cmd,
             f'say_team "[练习台 {idx + 1}/{len(q)}] {clean_name} ({u.get("style", "站投")}) | {stage_note}"',
             f'echo ">>> [Dojo {idx + 1}/{len(q)}] {kind_en} {clean_name} | {stage_note} <<<"',
         ]
         self.bridge.send_commands(cmds, force=True)
+        # Allow 1 server tick for newly given grenade to enter inventory before equipping
+        time.sleep(0.15)
+        self.bridge.send_commands([f"use {weapon_give}", slot_cmd], force=True)
         with self._lock:
             self._session["message"] = f"{clean_name} — {stage_note}"
 
@@ -453,10 +455,20 @@ class DojoPracticeManager:
                         self._session["error"] = "等待 CS2 启动超时，请确认 Steam 已登录。"
                     return
 
-            # 3. Load map into local practice server
+            # 3. Load map into local practice server (exit demo playback first if needed!)
+            demo_check = self.bridge.send_and_read("demo_info", wait_sec=0.2).get("output", "")
+            in_demo = bool(demo_check and "Not currently playing" not in demo_check)
             gsi = self.bridge.get_status().get("gsi_state") or {}
             cur_map = (gsi.get("map") or {}).get("name", "")
-            if cur_map != map_name or self._last_loaded_map != map_name:
+            status_txt = self.bridge.send_and_read("status", wait_sec=0.25).get("output", "")
+            in_live_map = (not in_demo) and ("Server:  Running" in status_txt) and ("1 humans" in status_txt) and (cur_map == map_name or self._last_loaded_map == map_name)
+
+            if not in_live_map:
+                if in_demo:
+                    with self._lock:
+                        self._session["message"] = "正在退出 Demo 回放并准备跑图服..."
+                    self.bridge.send_command("disconnect", force=True)
+                    time.sleep(1.5)
                 with self._lock:
                     self._session["message"] = f"正在自动加载练习地图 {map_name}..."
                 self.bridge.send_command(f"map {map_name}", force=True)
@@ -467,19 +479,25 @@ class DojoPracticeManager:
                     with self._lock:
                         self._session["message"] = f"正在载入 {map_name} 跑图服 ({sec}/15s)..."
                     time.sleep(1.0)
-                    # If getpos already responds with coordinates, map is ready early!
-                    probe = self.bridge.send_and_read("getpos", wait_sec=0.18)
-                    if parse_getpos_output(probe):
-                        break
+                    if sec >= 6:
+                        st_probe = self.bridge.send_and_read("status", wait_sec=0.2).get("output", "")
+                        if "Server:  Running" in st_probe and "1 humans" in st_probe:
+                            break
 
-            # 4. Inject practice environment cvars & teleport to #1 utility
+            # 4. Auto-join team & spawn, inject practice cvars, then teleport cleanly to #1 utility
+            with self._lock:
+                first_u = (self._session.get("queue") or [{}])[0]
+                start_stage = self._session["stage"]
+            join_num = "3" if first_u.get("team") == "CT" else "2"
+            self.bridge.send_commands(["sv_cheats 1", "bot_kick", f"jointeam {join_num} 1"], force=True)
+            time.sleep(1.0)
             self._apply_practice_cvars()
             time.sleep(0.5)
             with self._lock:
                 self._session["launching"] = False
                 self._session["cs2_ready"] = True
-                start_stage = self._session["stage"]
             self._teleport_to_current(lock_exact_aim=(start_stage == "guided"))
+            time.sleep(0.35)
 
             # 5. Live `getpos` telemetry & throw verification loop
             while not self._stop_event.is_set():
@@ -495,7 +513,8 @@ class DojoPracticeManager:
                     break
 
                 raw = self.bridge.send_and_read("getpos", wait_sec=0.14)
-                live = parse_getpos_output(raw)
+                raw_txt = raw.get("output", "") if isinstance(raw, dict) else str(raw)
+                live = parse_getpos_output(raw_txt)
                 if live:
                     tel = compute_lineup_errors(live, u)
                     with self._lock:

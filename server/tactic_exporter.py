@@ -155,6 +155,83 @@ def find_cjk_fontfile() -> str:
     return ""
 
 
+def set_cs2_window_topmost(topmost: bool = True) -> bool:
+    """Bring CS2 borderless window cleanly over all windows & taskbar during capture, and release afterwards."""
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+        import ctypes.wintypes as wt
+
+        user32 = ctypes.windll.user32
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        except Exception:
+            try:
+                user32.SetProcessDPIAware()
+            except Exception:
+                pass
+
+        user32.SetWindowPos.argtypes = [
+            wt.HWND, wt.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.UINT
+        ]
+        user32.SetWindowPos.restype = wt.BOOL
+        user32.ShowWindow.argtypes = [wt.HWND, ctypes.c_int]
+        user32.SetForegroundWindow.argtypes = [wt.HWND]
+        user32.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD)]
+        user32.GetWindowTextW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
+        user32.IsWindowVisible.argtypes = [wt.HWND]
+
+        # Resolve cs2.exe PIDs
+        cs2_pids = set()
+        try:
+            out = subprocess.check_output(
+                ["tasklist", "/FI", "IMAGENAME eq cs2.exe", "/FO", "CSV", "/NH"],
+                text=True, stderr=subprocess.DEVNULL, timeout=3,
+            )
+            for line in out.splitlines():
+                parts = [p.strip().strip('"') for p in line.split(",")]
+                if len(parts) >= 2 and parts[0].lower() == "cs2.exe" and parts[1].isdigit():
+                    cs2_pids.add(int(parts[1]))
+        except Exception:
+            pass
+
+        found_hwnd = []
+
+        @ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+        def _enum_cb(hwnd, _lparam):
+            if not user32.IsWindowVisible(hwnd):
+                return True
+            pid = wt.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            buf = ctypes.create_unicode_buffer(256)
+            user32.GetWindowTextW(hwnd, buf, 256)
+            title = buf.value or ""
+            if (pid.value in cs2_pids and title) or ("Counter-Strike" in title) or ("反恐精英" in title):
+                found_hwnd.append(hwnd)
+                return False
+            return True
+
+        user32.EnumWindows(_enum_cb, 0)
+        if not found_hwnd:
+            return False
+
+        hwnd = found_hwnd[0]
+        if topmost:
+            user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+            sw = user32.GetSystemMetrics(0)
+            sh = user32.GetSystemMetrics(1)
+            # Proper 64-bit HWND_TOPMOST (-1) and SWP_SHOWWINDOW (0x0040)
+            ok = bool(user32.SetWindowPos(hwnd, ctypes.c_void_p(-1), 0, 0, sw, sh, 0x0040))
+            user32.SetForegroundWindow(hwnd)
+            return ok
+        else:
+            # Proper 64-bit HWND_NOTOPMOST (-2)
+            return bool(user32.SetWindowPos(hwnd, ctypes.c_void_p(-2), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010))
+    except Exception:
+        return False
+
+
 def pick_video_encoder(ffmpeg: str) -> List[str]:
     """Probe and select the best high-bitrate crisp H.264 encoder available on this machine."""
     candidates = [
@@ -681,6 +758,9 @@ class FFmpegBatchRecorder:
             else:
                 self.bridge.send_command("exec cs2_scout_record", force=True)
 
+            topmost_ok = set_cs2_window_topmost(True)
+            time.sleep(0.25)
+
             enc_args = pick_video_encoder(ffmpeg)
             font_opt = find_cjk_fontfile()
             font_part = f"fontfile='{font_opt}':" if font_opt else ""
@@ -727,7 +807,7 @@ class FFmpegBatchRecorder:
                     f"drawtext={font_part}text='{banner_text}':fontcolor=white:fontsize=28:x=24:y=15"
                 )
                 record_dur = max(2.0, duration_sec / max(0.25, timescale))
-                input_target = f"title={window_title}" if window_title else "desktop"
+                input_target = "desktop" if (topmost_ok or not window_title) else f"title={window_title}"
 
                 cmd = [
                     ffmpeg, "-y",
@@ -762,6 +842,15 @@ class FFmpegBatchRecorder:
                 self._status["running"] = False
                 self._status["error"] = str(e)
                 self._status["current_label"] = "录制中断"
+        finally:
+            try:
+                self.bridge.send_commands(
+                    ["cl_demo_freecam 1", "cl_drawhud 1", "cl_draw_only_deathnotices 0"],
+                    force=True,
+                )
+            except Exception:
+                pass
+            set_cs2_window_topmost(False)
 
     def _capture_gdigrab(
         self,
@@ -773,6 +862,7 @@ class FFmpegBatchRecorder:
         record_dur: float,
         banner_text: str,
         out_file: Path,
+        use_desktop_direct: bool = False,
     ) -> bool:
         import unicodedata
         clean_banner = unicodedata.normalize("NFKD", banner_text)
@@ -782,7 +872,7 @@ class FFmpegBatchRecorder:
             f"drawbox=x=0:y=0:w=iw:h=58:color=black@0.68:t=fill,"
             f"drawtext={font_part}text='{clean_banner}':fontcolor=white:fontsize=28:x=24:y=15"
         )
-        input_target = f"title={window_title}" if window_title else "desktop"
+        input_target = "desktop" if (use_desktop_direct or not window_title) else f"title={window_title}"
         cmd = [
             ffmpeg, "-y",
             "-f", "gdigrab",
@@ -822,7 +912,7 @@ class FFmpegBatchRecorder:
 
         t0_wall = time.monotonic()
         end_tick = keyframes[-1]["tick"]
-        hz_interval = 1.0 / 18.0
+        hz_interval = 1.0 / 35.0
 
         while not stop_event.is_set():
             elapsed = time.monotonic() - t0_wall
@@ -919,13 +1009,18 @@ class FFmpegBatchRecorder:
                 else:
                     raise RuntimeError("等待 CS2 启动超时，请确认 Steam 已登录且 CS2 可正常启动")
 
-            # 2. Load demo if auto-launched
-            if demo_filepath and auto_launched:
+            # 2. Auto-load demo if auto-launched OR if CS2 is not already playing this demo
+            need_playdemo = bool(demo_filepath and auto_launched)
+            if demo_filepath and not need_playdemo:
+                dinfo = self.bridge.send_and_read("demo_info", wait_sec=0.22).get("output", "")
+                if "_scout_rec" not in dinfo and map_name not in dinfo:
+                    need_playdemo = True
+            if need_playdemo:
                 with self._lock:
                     self._status["current_label"] = "CS2 已就绪，正在载入 Demo..."
                 staged = self.bridge.stage_demo_for_playdemo(demo_filepath)
                 self.bridge.send_commands(
-                    ["exec cs2_scout_record", f'playdemo "{staged}"'],
+                    ["exec cs2_scout_record", "demo_ui_mode 0", f'playdemo "{staged}"'],
                     force=True,
                 )
                 for sec in range(1, 15):
@@ -934,9 +1029,13 @@ class FFmpegBatchRecorder:
                             return
                         self._status["current_label"] = f"正在等待 CS2 加载地图与 Demo ({sec}/14s)..."
                     time.sleep(1.0)
-                self.bridge.send_command("exec cs2_scout_record", force=True)
+                self.bridge.send_commands(["exec cs2_scout_record", "demo_ui_mode 0"], force=True)
             else:
-                self.bridge.send_command("exec cs2_scout_record", force=True)
+                self.bridge.send_commands(["exec cs2_scout_record", "demo_ui_mode 0"], force=True)
+
+            # Bring borderless CS2 cleanly over desktop & taskbar so capture is 100% pure 1080p!
+            topmost_ok = set_cs2_window_topmost(True)
+            time.sleep(0.25)
 
             enc_args = pick_video_encoder(ffmpeg)
             font_opt = find_cjk_fontfile()
@@ -989,29 +1088,38 @@ class FFmpegBatchRecorder:
                 if is_dual:
                     with self._lock:
                         self._status["current_label"] = f"[{idx}/{len(clips_spec)}] 录制 1P 瞄点: {clip.get('label', '')}"
-                    p1_start = max(0, throw_tick - int(64 * 2.0))
-                    p1_seek = max(0, p1_start - int(64 * 1.1 * timescale))
+                    p1_start = max(0, throw_tick - int(64 * 2.5))
+                    # Seek with demo_resume running so GSI refreshes observer_slot cleanly for exact POV lock!
+                    p1_seek = max(0, p1_start - int(64 * 1.15 * timescale))
                     self.bridge.send_commands(
                         [
+                            "sv_cheats 1",
+                            "cl_demo_freecam 0",
+                            "demo_ui_mode 0",
+                            "cl_drawhud 1",
+                            "cl_draw_only_deathnotices 1",
+                            "sv_grenade_trajectory_time_spectator 6",
                             "mirv_campath enable 0" if use_hlae else "spec_autodirector 0",
+                            "spec_overview_mode 0",
                             f"demo_gototick {p1_seek}",
                             f"demo_timescale {timescale:.2f}",
                             "demo_resume",
                         ],
                         force=True,
                     )
-                    time.sleep(0.95)
-                    self.bridge.switch_to_first_person(steamid=player_steamid, player_name=player_name, force=True)
-                    time.sleep(0.15)
+                    time.sleep(1.05)
+                    self.bridge.switch_to_first_person(steamid=player_steamid, player_name=player_name, force=True, retries=3)
+                    time.sleep(0.18)
                     p1_file = out_dir / f"{idx:02d}_{safe_slug}_1p.mp4"
-                    p1_dur = max(2.2, 3.0 / max(0.25, timescale))
+                    p1_dur = max(2.4, 3.2 / max(0.25, timescale))
                     if self._capture_gdigrab(
                         ffmpeg, enc_args, font_part, window_title, fps, p1_dur,
                         f"[1P 瞄点] {banner_base}", p1_file,
+                        use_desktop_direct=topmost_ok,
                     ):
                         segment_files.append(p1_file)
 
-                # Step C: Capture 3rd-person wall-free tracking view
+                # Step C: Capture 3rd-person wall-free tracking view (pure cinematic HUD off + glowing nade trail)
                 cam_label = selected_cam["label"] if selected_cam else "自由视角"
                 cam_score = selected_cam["score"] if selected_cam else 0.0
                 with self._lock:
@@ -1020,21 +1128,28 @@ class FFmpegBatchRecorder:
                     )
 
                 kf_start_tick = keyframes[0]["tick"] if keyframes else max(0, throw_tick - 96)
-                kf_end_tick = keyframes[-1]["tick"] if keyframes else (det_tick + 96)
-                rec_game_sec = max(3.2, min(9.5, (kf_end_tick - kf_start_tick) / 64.0))
-                rec_wall_dur = max(2.4, rec_game_sec / max(0.25, timescale))
-                seek_tick = max(0, kf_start_tick - int(64 * 1.0 * timescale))
+                kf_end_tick = keyframes[-1]["tick"] if keyframes else (det_tick + 128)
+                rec_game_sec = max(3.8, min(9.5, (kf_end_tick - kf_start_tick) / 64.0))
+                rec_wall_dur = max(3.0, rec_game_sec / max(0.25, timescale))
 
-                setup_cmds = [
-                    "spec_autodirector 0",
-                    "spec_overview_mode 0",
-                    "spec_mode 1",
-                    f"demo_gototick {seek_tick}",
-                    f"demo_timescale {timescale:.2f}",
-                    "demo_resume",
-                ]
-                self.bridge.send_commands(setup_cmds, force=True)
-                time.sleep(0.95)
+                # CRITICAL CS2 Source 2 discovery: `cl_demo_freecam 0` + `spec_mode 6` enables exact
+                # millimeter `spec_goto x y z pitch yaw` positioning while demo plays smoothly at 60 FPS!
+                self.bridge.send_commands(
+                    [
+                        "sv_cheats 1",
+                        "cl_demo_freecam 0",
+                        "demo_ui_mode 0",
+                        "cl_drawhud 0",
+                        "sv_grenade_trajectory_time_spectator 6",
+                        "spec_show_xray 1",
+                        "spec_autodirector 0",
+                        "spec_overview_mode 0",
+                        f"demo_gototick {kf_start_tick}",
+                        "demo_pause",
+                    ],
+                    force=True,
+                )
+                time.sleep(1.25)
 
                 driver_stop = threading.Event()
                 driver_thread = None
@@ -1042,7 +1157,7 @@ class FFmpegBatchRecorder:
                 if use_hlae and xml_path:
                     posix_xml = xml_path.replace("\\", "/")
                     hlae_cmds = [
-                        "spec_mode 1",
+                        "spec_mode 6",
                         "mirv_campath clear",
                         f'mirv_campath load "{posix_xml}"',
                         "mirv_campath enable 1",
@@ -1051,24 +1166,33 @@ class FFmpegBatchRecorder:
                         k0 = keyframes[0]
                         hlae_cmds.append(f"spec_goto {k0['x']:.2f} {k0['y']:.2f} {k0['z']:.2f} {k0['pitch']:.2f} {k0['yaw']:.2f}")
                     self.bridge.send_commands(hlae_cmds, force=True)
+                    time.sleep(0.18)
+                    self.bridge.send_commands([f"demo_timescale {timescale:.2f}", "demo_resume"], force=True)
                 elif keyframes:
                     k0 = keyframes[0]
-                    self.bridge.send_commands(
-                        ["spec_mode 1", f"spec_goto {k0['x']:.2f} {k0['y']:.2f} {k0['z']:.2f} {k0['pitch']:.2f} {k0['yaw']:.2f}"],
+                    self.bridge.send_command("spec_mode 6", force=True)
+                    time.sleep(0.15)
+                    self.bridge.send_command(
+                        f"spec_goto {k0['x']:.2f} {k0['y']:.2f} {k0['z']:.2f} {k0['pitch']:.2f} {k0['yaw']:.2f}",
                         force=True,
                     )
+                    time.sleep(0.15)
+                    self.bridge.send_commands([f"demo_timescale {timescale:.2f}", "demo_resume"], force=True)
                     driver_thread = threading.Thread(
                         target=self._drive_native_campath,
                         args=(keyframes, kf_start_tick, timescale, driver_stop),
                         daemon=True,
                     )
                     driver_thread.start()
+                else:
+                    self.bridge.send_commands([f"demo_timescale {timescale:.2f}", "demo_resume"], force=True)
 
                 p3_file = out_dir / (f"{idx:02d}_{safe_slug}_3p.mp4" if is_dual else f"{idx:02d}_{safe_slug}.mp4")
-                p3_banner = f"[3P {cam_label}] {banner_base}"
+                p3_banner = f"[3P {cam_label} · 避墙{cam_score:.0f}分] {banner_base}"
                 ok_3p = self._capture_gdigrab(
                     ffmpeg, enc_args, font_part, window_title, fps, rec_wall_dur,
                     p3_banner, p3_file,
+                    use_desktop_direct=topmost_ok,
                 )
 
                 driver_stop.set()
@@ -1145,6 +1269,15 @@ class FFmpegBatchRecorder:
                 self._status["running"] = False
                 self._status["error"] = str(e)
                 self._status["current_label"] = "录制中断"
+        finally:
+            try:
+                self.bridge.send_commands(
+                    ["cl_demo_freecam 1", "cl_drawhud 1", "cl_draw_only_deathnotices 0"],
+                    force=True,
+                )
+            except Exception:
+                pass
+            set_cs2_window_topmost(False)
 
     def _run_preview3p_worker(
         self,

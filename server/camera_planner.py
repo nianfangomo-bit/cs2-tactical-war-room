@@ -275,6 +275,8 @@ class ThirdPersonCameraPlanner:
         rx, ry = fy, -fx
 
         mask = self._get_mask(map_name, pz)
+        thrower_clearance = mask.wall_clearance_units(px, py) if mask else 120.0
+        tight_indoor_spot = thrower_clearance < 85.0
 
         # 12 diverse cinematic third-person camera archetypes
         # (id, label, anchor, fwd_offset, right_offset, z_offset, mode)
@@ -283,10 +285,10 @@ class ThirdPersonCameraPlanner:
             ("over_shoulder_l", "左后肩电影机位", "thrower", -135, -68, 92, "orbit_track"),
             ("high_wide_r", "右后高位广角", "thrower", -195, 95, 165, "orbit_track"),
             ("high_wide_l", "左后高位广角", "thrower", -195, -95, 165, "orbit_track"),
-            ("front_diag_r", "右前45°侧拍", "thrower", 115, 130, 108, "pan_track"),
-            ("front_diag_l", "左前45°侧拍", "thrower", 115, -130, 108, "pan_track"),
-            ("tight_indoor_r", "室内紧凑右肩位", "thrower", -76, 44, 72, "pan_track"),
-            ("tight_indoor_l", "室内紧凑左肩位", "thrower", -76, -44, 72, "pan_track"),
+            ("front_diag_r", "右前45°侧拍", "thrower", 115, 130, 100, "pan_track"),
+            ("front_diag_l", "左前45°侧拍", "thrower", 115, -130, 100, "pan_track"),
+            ("tight_indoor_r", "室内紧凑右肩位", "thrower", -76, 44, 74, "pan_track"),
+            ("tight_indoor_l", "室内紧凑左肩位", "thrower", -76, -44, 74, "pan_track"),
             ("tight_front_r", "室内紧凑前侧位", "thrower", 72, 65, 76, "pan_track"),
             ("tight_front_l", "室内紧凑左前位", "thrower", 72, -65, 76, "pan_track"),
             ("mid_follow_r", "弹道中段右侧跟拍", "mid", -60, 145, 95, "arc_chase"),
@@ -297,6 +299,9 @@ class ThirdPersonCameraPlanner:
         for cid, label, anchor, f_off, r_off, z_off, cam_style in archetypes:
             if anchor == "thrower":
                 ax, ay, az = px, py, pz
+                # Prevent doorway/corridor ceiling clipping when thrower is near walls/arches
+                if tight_indoor_spot and z_off > 82:
+                    z_off = 80
             elif anchor == "mid":
                 ax, ay, az = mid_xyz
             else:
@@ -342,13 +347,19 @@ class ThirdPersonCameraPlanner:
                 score -= pen
                 reasons.append("落点方向有建筑遮挡")
 
-            # Framing comfort bonus/penalty (pitch & distance to thrower)
+            # Framing comfort bonus/penalty (pitch, distance, and doorway-safe shoulder preference)
             pitch0, yaw0 = _look_angles(cam_pos, eye_p)
             dist_thrower = math.hypot(cx - px, cy - py, cz - (pz + 60.0))
             if pitch0 > 46.0 or pitch0 < -35.0:
                 score -= 8.0
             if anchor == "thrower" and 90.0 <= dist_thrower <= 230.0:
                 score += 4.0
+            if anchor == "thrower" and f_off < 0:
+                # Over-shoulder / behind-thrower angles frame both the player AND throw direction best
+                score += 3.0
+            if tight_indoor_spot and cid.startswith("front_diag"):
+                score -= 9.0
+                reasons.append("门洞附近优先后肩视角防顶棚遮挡")
 
             score = round(_clamp(score, 0.0, 100.0), 1)
             occluded = in_wall or (not ray_thrower["clear"])
@@ -396,6 +407,52 @@ class ThirdPersonCameraPlanner:
             "candidates": candidates,
         }
 
+    def _pick_safe_landing_cam(
+        self,
+        cam_start: Tuple[float, float, float],
+        end_xyz: Tuple[float, float, float],
+        fx: float,
+        fy: float,
+        rx: float,
+        ry: float,
+        mask: Optional[MapWallMask],
+    ) -> Tuple[float, float, float]:
+        """Pick an elevated wall-free camera vantage near the grenade landing to showcase smoke bloom / molotov fire."""
+        ex, ey, ez = end_xyz
+        # Evaluate 6 elevated vantage candidates around the landing spot
+        offsets = [
+            (-210, 110, 165),
+            (-210, -110, 165),
+            (-240, 0, 195),
+            (180, 120, 165),
+            (180, -120, 165),
+            (-140, 80, 130),
+        ]
+        best_pos = None
+        best_score = -1e9
+        for f_o, r_o, z_o in offsets:
+            vx = round(ex + fx * f_o + rx * r_o, 1)
+            vy = round(ey + fy * f_o + ry * r_o, 1)
+            vz = round(ez + z_o, 1)
+            if mask:
+                if not mask.is_open_world(vx, vy):
+                    continue
+                clr = mask.wall_clearance_units(vx, vy)
+                los = mask.raycast_los((vx, vy, vz), (ex, ey, ez + 28.0), margin_units=16.0, high_arc_exempt=True)
+                sc = (100.0 if los["clear"] else 20.0) + min(100.0, clr)
+            else:
+                sc = 100.0
+            if sc > best_score:
+                best_score = sc
+                best_pos = (vx, vy, vz)
+        if best_pos is not None:
+            return best_pos
+        return (
+            round(cam_start[0] + (ex - cam_start[0]) * 0.25, 1),
+            round(cam_start[1] + (ey - cam_start[1]) * 0.25, 1),
+            round(cam_start[2] + 45.0, 1),
+        )
+
     def _build_keyframes(
         self,
         cam_start: Tuple[float, float, float],
@@ -405,43 +462,72 @@ class ThirdPersonCameraPlanner:
         cam_style: str,
         mask: Optional[MapWallMask],
     ) -> List[Dict[str, Any]]:
-        """Generate 4~6 smooth cinematic camera keyframes from pre-throw to detonation."""
+        """Generate 6 smooth cinematic keyframes: thrower setup -> open-sky chase -> clear landing showcase."""
         throw_tick = int(lineup.get("tick", traj[0][0]))
         det_tick = int(lineup.get("det_tick", traj[-1][0]))
         if det_tick <= throw_tick + 12:
             det_tick = throw_tick + 96
 
-        pre_tick = max(0, throw_tick - int(64 * 1.6))
-        post_tick = det_tick + int(64 * 1.6)
+        pre_tick = max(0, throw_tick - int(64 * 1.25))
+        post_tick = det_tick + int(64 * 2.2)
 
-        # Gentle safe dolly drift (only move into open space so dolly never clips a wall!)
-        drift_target = (
-            cam_start[0] + (traj[-1][1] - cam_start[0]) * 0.12,
-            cam_start[1] + (traj[-1][2] - cam_start[1]) * 0.12,
-            cam_start[2] + 16.0,
-        )
-        if mask and (not mask.is_open_world(drift_target[0], drift_target[1]) or mask.wall_clearance_units(drift_target[0], drift_target[1]) < 24.0):
-            drift_target = (cam_start[0], cam_start[1], cam_start[2] + 12.0)
-
-        # Sample trajectory points at 0%, 40%, 80%, 100%
         idx_40 = min(len(traj) - 1, max(1, int(len(traj) * 0.40)))
-        idx_80 = min(len(traj) - 1, max(1, int(len(traj) * 0.80)))
+        idx_78 = min(len(traj) - 1, max(1, int(len(traj) * 0.78)))
         p40 = (traj[idx_40][1], traj[idx_40][2], traj[idx_40][3])
-        p80 = (traj[idx_80][1], traj[idx_80][2], traj[idx_80][3])
+        p78 = (traj[idx_78][1], traj[idx_78][2], traj[idx_78][3])
         pend = (traj[-1][1], traj[-1][2], traj[-1][3])
 
-        # Blend cam positions smoothly
+        dx_f = pend[0] - eye_p[0]
+        dy_f = pend[1] - eye_p[1]
+        throw_dist = math.hypot(dx_f, dy_f)
+        if throw_dist > 10.0:
+            fx, fy = dx_f / throw_dist, dy_f / throw_dist
+        else:
+            yaw_r = math.radians(float(lineup.get("yaw", 0.0)))
+            fx, fy = math.cos(yaw_r), math.sin(yaw_r)
+        rx, ry = fy, -fx
+
         def lerp_pos(a, b, u):
             return (round(a[0] + (b[0] - a[0]) * u, 1), round(a[1] + (b[1] - a[1]) * u, 1), round(a[2] + (b[2] - a[2]) * u, 1))
 
-        raw_kfs = [
-            (pre_tick, cam_start, eye_p, 88.0),
-            (throw_tick, lerp_pos(cam_start, drift_target, 0.25), eye_p, 86.0),
-            (traj[idx_40][0], lerp_pos(cam_start, drift_target, 0.60), p40, 84.0),
-            (traj[idx_80][0], lerp_pos(cam_start, drift_target, 0.85), p80, 82.0),
-            (det_tick, drift_target, pend, 80.0),
-            (post_tick, drift_target, pend, 80.0),
-        ]
+        # For medium/long throws (> 420u), swoop smoothly from thrower -> open sky -> wall-free landing showcase!
+        if throw_dist > 420.0 and cam_style != "landing_watch":
+            landing_cam = self._pick_safe_landing_cam(cam_start, pend, fx, fy, rx, ry, mask)
+            apex_z = max(pt[3] for pt in traj)
+            # Mid-flight sky glide stays safely above rooftops & walls
+            mid_cam = (
+                round(cam_start[0] + (landing_cam[0] - cam_start[0]) * 0.45, 1),
+                round(cam_start[1] + (landing_cam[1] - cam_start[1]) * 0.45, 1),
+                round(max(cam_start[2] + 95.0, landing_cam[2] + 65.0, min(apex_z + 60.0, eye_p[2] + 340.0)), 1),
+            )
+            cam_release = lerp_pos(cam_start, mid_cam, 0.10)
+            cam_approach = lerp_pos(mid_cam, landing_cam, 0.78)
+            raw_kfs = [
+                (pre_tick, cam_start, eye_p, 88.0),
+                (throw_tick, cam_release, eye_p, 86.0),
+                (traj[idx_40][0], mid_cam, p40, 86.0),
+                (traj[idx_78][0], cam_approach, p78, 84.0),
+                (det_tick, landing_cam, (pend[0], pend[1], pend[2] + 24.0), 82.0),
+                (post_tick, landing_cam, (pend[0], pend[1], pend[2] + 24.0), 80.0),
+            ]
+        else:
+            # Short throws: gentle wall-safe dolly drift keeping both thrower & landing framed
+            drift_target = (
+                cam_start[0] + (pend[0] - cam_start[0]) * 0.16,
+                cam_start[1] + (pend[1] - cam_start[1]) * 0.16,
+                cam_start[2] + 16.0,
+            )
+            if mask and (not mask.is_open_world(drift_target[0], drift_target[1]) or mask.wall_clearance_units(drift_target[0], drift_target[1]) < 24.0):
+                drift_target = (cam_start[0], cam_start[1], cam_start[2] + 12.0)
+
+            raw_kfs = [
+                (pre_tick, cam_start, eye_p, 88.0),
+                (throw_tick, lerp_pos(cam_start, drift_target, 0.25), eye_p, 86.0),
+                (traj[idx_40][0], lerp_pos(cam_start, drift_target, 0.60), p40, 84.0),
+                (traj[idx_78][0], lerp_pos(cam_start, drift_target, 0.85), p78, 82.0),
+                (det_tick, drift_target, pend, 80.0),
+                (post_tick, drift_target, pend, 80.0),
+            ]
 
         # Enforce strictly increasing ticks for HLAE mirv_campath
         keyframes = []
@@ -496,9 +582,12 @@ class ThirdPersonCameraPlanner:
         end_tk = keyframes[-1]["tick"] if keyframes else 0
         lines = [
             "// Auto-generated HLAE Third-Person Utility Camera Script",
+            "sv_cheats 1",
+            "cl_demo_freecam 0",
+            "demo_ui_mode 0",
             "spec_autodirector 0",
             "spec_overview_mode 0",
-            "spec_mode 1",
+            "spec_mode 6",
             "mirv_campath clear",
             f'mirv_campath load "{posix_xml}"',
             "mirv_campath enable 1",
