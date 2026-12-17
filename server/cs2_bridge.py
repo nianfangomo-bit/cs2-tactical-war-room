@@ -60,6 +60,7 @@ class CS2SyncBridge:
         self._gsi_state: Dict[str, Any] = {}
         self._slot_by_steamid: Dict[str, int] = {}
         self._slot_by_name: Dict[str, int] = {}
+        self._custom_hlae_path: str = ""
 
         self._subscribers: List[queue.Queue] = []
 
@@ -171,6 +172,55 @@ class CS2SyncBridge:
             return {"ok": False, "skipped": True, "reason": f"sync_mode is {self.sync_mode}"}
         joined = "; ".join(c.strip() for c in cmds if c.strip())
         return self.send_command(joined, force=force)
+
+    def send_and_read(self, cmd: str, wait_sec: float = 0.25, force: bool = True) -> Dict[str, Any]:
+        """Send a console command over netcon and read back CS2 console output (e.g., `getpos`)."""
+        cmd = cmd.strip()
+        if not cmd:
+            return {"ok": False, "output": ""}
+        with self._lock:
+            if not self._netcon_connected or self._sock is None:
+                try:
+                    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                    s.settimeout(1.0)
+                    s.connect((self.netcon_host, self.netcon_port))
+                    s.settimeout(0.15)
+                    self._sock = s
+                    self._netcon_connected = True
+                    self._netcon_error = ""
+                except Exception as e:
+                    self._netcon_connected = False
+                    self._netcon_error = str(e)
+                    return {"ok": False, "output": "", "error": str(e)}
+            try:
+                # Drain any stale buffered console lines before issuing query
+                self._sock.settimeout(0.02)
+                try:
+                    while self._sock.recv(4096):
+                        pass
+                except Exception:
+                    pass
+                self._sock.sendall((cmd + "\n").encode("utf-8"))
+                time.sleep(wait_sec)
+                self._sock.settimeout(0.12)
+                chunks: List[str] = []
+                deadline = time.time() + 0.35
+                while time.time() < deadline:
+                    try:
+                        data = self._sock.recv(4096)
+                        if not data:
+                            break
+                        chunks.append(data.decode("utf-8", errors="replace"))
+                        if len(data) < 4096:
+                            break
+                    except socket.timeout:
+                        break
+                self._last_cmd_time = time.time()
+                return {"ok": True, "output": "".join(chunks)}
+            except Exception as e:
+                self._close_socket_locked()
+                self._netcon_error = str(e)
+                return {"ok": False, "output": "", "error": str(e)}
 
     def handle_gsi_payload(self, payload: Dict[str, Any]):
         now = time.time()
@@ -388,6 +438,62 @@ class CS2SyncBridge:
         except Exception:
             return False
 
+    def set_hlae_path(self, path: str):
+        self._custom_hlae_path = str(path or "").strip()
+
+    def find_hlae(self) -> Dict[str, str]:
+        """Locate HLAE.exe and x64/AfxHookSource2.dll on the local machine."""
+        candidates: List[Path] = []
+        if self._custom_hlae_path:
+            p = Path(self._custom_hlae_path)
+            candidates.append(p if p.is_file() else (p / "HLAE.exe"))
+        for root in (
+            r"C:\HLAE", r"D:\HLAE", r"E:\HLAE",
+            r"C:\Program Files\HLAE", r"C:\Program Files (x86)\HLAE",
+            r"D:\Tools\HLAE", r"E:\Tools\HLAE",
+            str(Path.home() / "Desktop" / "HLAE"),
+            str(Path.home() / "Downloads" / "HLAE"),
+        ):
+            candidates.append(Path(root) / "HLAE.exe")
+
+        for exe in candidates:
+            if exe.is_file():
+                base = exe.parent
+                hook_dll = base / "x64" / "AfxHookSource2.dll"
+                if not hook_dll.is_file():
+                    hook_dll = base / "AfxHookSource2.dll"
+                return {
+                    "found": True,
+                    "hlae_exe": str(exe),
+                    "hook_dll": str(hook_dll) if hook_dll.is_file() else "",
+                }
+        return {"found": False, "hlae_exe": "", "hook_dll": ""}
+
+    def launch_cs2_via_hlae(self) -> Dict[str, Any]:
+        """Launch CS2 through HLAE Custom Loader with AfxHookSource2.dll and -netconport."""
+        import subprocess
+        hlae = self.find_hlae()
+        info = self.find_steam_and_cs2()
+        if not hlae.get("found") or not hlae.get("hook_dll"):
+            return {"ok": False, "error": "未检测到 HLAE.exe 或 x64/AfxHookSource2.dll"}
+        cs2_exe = info.get("cs2_exe")
+        if not cs2_exe:
+            return {"ok": False, "error": "未能自动找到 cs2.exe"}
+
+        cs2_cmdline = (
+            f"-steam -insecure +sv_lan 1 -console -condebug "
+            f"-netconport {self.netcon_port} -windowed -noborder -w 1920 -h 1080 -novid"
+        )
+        cmd = [
+            hlae["hlae_exe"],
+            "-customLoader", "-autoStart",
+            "-hookDllPath", hlae["hook_dll"],
+            "-programPath", cs2_exe,
+            "-cmdLine", cs2_cmdline,
+        ]
+        subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return {"ok": True, "via": "hlae", "cmd": " ".join(cmd)}
+
     def launch_cs2_with_netcon(self) -> Dict[str, Any]:
         import subprocess
         info = self.find_steam_and_cs2()
@@ -398,7 +504,7 @@ class CS2SyncBridge:
                 steam_exe, "-applaunch", "730",
                 "-netconport", str(self.netcon_port),
                 "-windowed", "-noborder", "-w", "1920", "-h", "1080",
-                "-novid", "-insecure",
+                "-novid", "-insecure", "-condebug",
             ]
             subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return {"ok": True, "via": "steam", "cmd": " ".join(cmd)}
@@ -407,7 +513,7 @@ class CS2SyncBridge:
                 cs2_exe, "-steam",
                 "-netconport", str(self.netcon_port),
                 "-windowed", "-noborder", "-w", "1920", "-h", "1080",
-                "-novid", "-insecure",
+                "-novid", "-insecure", "-condebug",
             ]
             subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return {"ok": True, "via": "cs2_exe", "cmd": " ".join(cmd)}

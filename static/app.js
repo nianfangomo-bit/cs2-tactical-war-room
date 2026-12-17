@@ -534,6 +534,7 @@
       box.innerHTML = '<div class="empty-tip">本回合暂无投掷物记录</div>';
       return;
     }
+    const demo = getActiveDemo();
     box.innerHTML = '';
     list.forEach((lu, idx) => {
       const div = document.createElement('div');
@@ -550,10 +551,46 @@
         </div>
         <div class="util-bottom">
           <span class="kill-meta"><span class="${tCls}">${lu.thrower}</span> · ${lu.team}</span>
-          <button class="btn btn-xs btn-primary btn-watch-util">看投掷</button>
+          <div class="util-btn-group">
+            <button class="btn btn-xs btn-glass btn-save-util" title="收藏到个人道具练习库">收藏</button>
+            <button class="btn btn-xs btn-glass btn-rec-3p" title="第三人称避墙机位录制/预览">录3P</button>
+            <button class="btn btn-xs btn-primary btn-watch-util">看投掷</button>
+          </div>
         </div>
       `;
       div.querySelector('.btn-watch-util').addEventListener('click', () => jumpToUtilReview(lu));
+      const saveBtn = div.querySelector('.btn-save-util');
+      saveBtn.addEventListener('click', async () => {
+        if (!demo) return;
+        saveBtn.disabled = true;
+        try {
+          const res = await fetch('/api/dojo/library/add', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              map_name: demo.map_name,
+              round_num: r.round,
+              ...lu,
+            }),
+          });
+          const data = await res.json();
+          if (data.ok) {
+            saveBtn.textContent = '已藏';
+            saveBtn.classList.add('btn-primary');
+            saveBtn.classList.remove('btn-glass');
+          }
+        } finally {
+          setTimeout(() => { saveBtn.disabled = false; }, 600);
+        }
+      });
+      div.querySelector('.btn-rec-3p').addEventListener('click', () => {
+        $('recordModal').classList.remove('hidden');
+        $('recModeSelect').value = 'hlae_3p';
+        $('recScopeSelect').value = 'utils';
+        if (typeof window.__openRecordForLineup === 'function') {
+          window.__openRecordForLineup(lu);
+        }
+      });
       box.appendChild(div);
     });
   }
@@ -1500,7 +1537,7 @@
     const toggleFocusCanvas = (forceVal) => {
       const next = typeof forceVal === 'boolean' ? forceVal : !document.body.classList.contains('focus-canvas');
       document.body.classList.toggle('focus-canvas', next);
-      $('btnFocusCanvas').textContent = next ? '恢复侧栏' : '专注大屏';
+      $('btnFocusCanvas').textContent = next ? '恢复' : '大屏';
       $('btnFocusCanvas').classList.toggle('btn-primary', next);
       $('btnFocusCanvas').classList.toggle('btn-glass', !next);
     };
@@ -1689,6 +1726,7 @@
             duration_sec: 5.0,
             player_name: lu.thrower,
             player_steamid: lu.steamid || '',
+            lineup: lu,
             slug: `R${rNum}_${lu.team}_${lu.kind}_${i + 1}`,
             timeText: `R${rNum} ${lu.sec}s`,
             label: `${lu.thrower} · ${lu.kind_cn} [${lu.style}]${dupTag}`,
@@ -1769,6 +1807,52 @@
       });
     };
 
+    const syncHlaeUi = async () => {
+      const mode = $('recModeSelect').value;
+      const is3p = mode === 'hlae_3p' || mode === 'dual_1p_3p' || mode === 'preview_3p';
+      $('recHlaeRow').classList.toggle('hidden', !is3p);
+      $('recHlaeStatus').classList.toggle('hidden', !is3p);
+      if (!is3p) return;
+      try {
+        const res = await fetch('/api/hlae/config');
+        const info = await res.json();
+        if (info.custom_path && !$('inputHlaePath').value) {
+          $('inputHlaePath').value = info.custom_path;
+        }
+        if (info.found && info.hook_dll) {
+          $('recHlaeStatus').textContent = `已就绪 HLAE: ${info.hlae_exe}（将启用 mirv_campath 电影轨道）`;
+        } else {
+          $('recHlaeStatus').textContent = '未检测到 HLAE.exe：将自动使用 CS2 原生避墙平滑追踪（仍会导出 HLAE XML/CFG）';
+        }
+      } catch (e) {}
+    };
+
+    $('recModeSelect').addEventListener('change', syncHlaeUi);
+    $('btnSaveHlaePath').addEventListener('click', async () => {
+      const p = $('inputHlaePath').value.trim();
+      const res = await fetch('/api/hlae/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: p }),
+      });
+      const info = await res.json();
+      if (info.found && info.hook_dll) {
+        $('recHlaeStatus').textContent = `已保存并检测到 HLAE: ${info.hlae_exe}`;
+      } else {
+        $('recHlaeStatus').textContent = '路径已保存，但未找到 HLAE.exe 与 AfxHookSource2.dll（将自动回退原生追踪）';
+      }
+    });
+
+    window.__openRecordForLineup = (lu) => {
+      populateRecPlayerSelect();
+      if (lu.steamid) $('recPlayerSelect').value = lu.steamid;
+      $('recStartSec').value = Math.max(0, Math.floor((lu.sec || 0) - 2));
+      $('recEndSec').value = Math.ceil((lu.sec || 0) + 2);
+      renderRecClipList();
+      syncHlaeUi();
+      pollRecordStatus();
+    };
+
     let lastRecordOutputPath = '';
     const pollRecordStatus = async () => {
       try {
@@ -1779,6 +1863,8 @@
           : (st.error ? '录制失败' : (st.done ? '录制完成' : (st.ffmpeg_path ? 'FFmpeg 就绪' : '未找到 FFmpeg')));
         $('recProgressText').textContent = st.current_label || (st.ffmpeg_path ? '已就绪，点击开始即可自动出片' : '请安装 FFmpeg');
         $('btnStopBatchRecord').classList.toggle('hidden', !st.running);
+        const hasReview = Array.isArray(st.review_ids) && st.review_ids.length > 0;
+        $('btnGoReviewFromRec').classList.toggle('hidden', !hasReview || st.running);
         if (st.error) {
           $('recResultMsg').textContent = st.error;
           $('recResultMsg').classList.add('err');
@@ -1792,6 +1878,9 @@
         if (!st.running && recPollTimer) {
           clearInterval(recPollTimer);
           recPollTimer = null;
+          if (hasReview && typeof window.__refreshReviewBadge === 'function') {
+            window.__refreshReviewBadge();
+          }
         }
       } catch (e) {}
     };
@@ -1805,10 +1894,16 @@
       });
     });
 
+    $('btnGoReviewFromRec').addEventListener('click', () => {
+      $('recordModal').classList.add('hidden');
+      $('btnOpenReviewModal').click();
+    });
+
     $('btnOpenRecordModal').addEventListener('click', () => {
       $('recordModal').classList.remove('hidden');
       populateRecPlayerSelect();
       renderRecClipList();
+      syncHlaeUi();
       pollRecordStatus();
     });
     $('btnCloseRecordModal').addEventListener('click', () => $('recordModal').classList.add('hidden'));
@@ -1829,9 +1924,17 @@
         return;
       }
       const recordMode = $('recModeSelect').value;
-      $('recResultMsg').textContent = recordMode === 'cs2' ? '正在启动自动录制（如未开 CS2 将自动拉起）...' : '正在极速渲染 2D 战术视频...';
+      const startTips = {
+        radar2d: '正在极速渲染 2D 战术视频...',
+        preview_3p: '正在计算避墙机位并渲染 3P 校验预览...',
+        cs2: '正在启动自动录制（如未开 CS2 将自动拉起）...',
+        hlae_3p: '正在计算避墙机位并启动第三人称录制...',
+        dual_1p_3p: '正在启动 1P+3P 双视角录制...',
+      };
+      $('recResultMsg').textContent = startTips[recordMode] || '正在启动录制...';
       $('recResultMsg').classList.remove('err');
       $('btnOpenRecordDir').classList.add('hidden');
+      $('btnGoReviewFromRec').classList.add('hidden');
       const res = await fetch('/api/tactics/record-start', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1860,6 +1963,764 @@
       await fetch('/api/tactics/record-stop', { method: 'POST' });
       pollRecordStatus();
     });
+
+    // =========================================================================
+    // Human Review Queue Modal (3P Video + Live 2D Wall-Occlusion Ray Canvas)
+    // =========================================================================
+    let reviewFilter = 'pending';
+    let reviewItems = [];
+    let selectedReviewId = '';
+    const mapImgCache = {};
+
+    const getCachedMapImg = (mapName, onLoadCb) => {
+      if (mapImgCache[mapName]) return mapImgCache[mapName];
+      const img = new Image();
+      img.onload = () => onLoadCb && onLoadCb();
+      img.src = `/maps/${mapName}.png`;
+      mapImgCache[mapName] = img;
+      return img;
+    };
+
+    const refreshReviewBadge = async () => {
+      try {
+        const res = await fetch('/api/review/list?status=all');
+        const data = await res.json();
+        const badge = $('reviewPendingBadge');
+        const cnt = data.pending_count || 0;
+        badge.textContent = cnt;
+        badge.classList.toggle('hidden', cnt <= 0);
+      } catch (e) {}
+    };
+    window.__refreshReviewBadge = refreshReviewBadge;
+
+    const drawCameraOcclusionDiagram = (item, cand) => {
+      const cvs = $('reviewCamCanvas');
+      if (!cvs || !item) return;
+      const ctx = cvs.getContext('2d');
+      const size = 230;
+      const dpr = window.devicePixelRatio || 1;
+      if (cvs.width !== size * dpr) {
+        cvs.width = size * dpr;
+        cvs.height = size * dpr;
+      }
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.fillStyle = '#0b1220';
+      ctx.fillRect(0, 0, size, size);
+
+      const mapName = item.map_name || 'de_mirage';
+      const cfg = radar && radar.mapData ? radar.mapData[mapName] : null;
+      const plan = item.camera_plan || null;
+      if (!cfg || !plan) return;
+
+      const worldToMapPx = (wx, wy) => [
+        (wx - cfg.pos_x) / cfg.scale,
+        (cfg.pos_y - wy) / cfg.scale,
+      ];
+
+      // Compute zoomed viewport centered on thrower + landing + candidate camera
+      const keyWorldPts = [plan.thrower_pos, plan.mid_pos, plan.end_pos];
+      if (cand && cand.cam_pos) keyWorldPts.push(cand.cam_pos);
+      const mapPts = keyWorldPts.map((p) => worldToMapPx(p[0], p[1]));
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+      for (const [mx, my] of mapPts) {
+        if (mx < minX) minX = mx;
+        if (mx > maxX) maxX = mx;
+        if (my < minY) minY = my;
+        if (my > maxY) maxY = my;
+      }
+      const span = Math.max(190, Math.max(maxX - minX, maxY - minY) * 1.55);
+      const cxM = (minX + maxX) / 2;
+      const cyM = (minY + maxY) / 2;
+      const vx0 = Math.max(0, Math.min(1024 - span, cxM - span / 2));
+      const vy0 = Math.max(0, Math.min(1024 - span, cyM - span / 2));
+      const toCvs = (wx, wy) => {
+        const [mx, my] = worldToMapPx(wx, wy);
+        return [((mx - vx0) / span) * size, ((my - vy0) / span) * size];
+      };
+
+      const img = getCachedMapImg(mapName, () => drawCameraOcclusionDiagram(item, cand));
+      if (img && img.complete && img.naturalWidth > 0) {
+        ctx.drawImage(img, vx0, vy0, span, span, 0, 0, size, size);
+      }
+
+      // Draw trajectory
+      const lu = item.lineup || {};
+      const traj = lu.trajectory || [];
+      ctx.save();
+      if (traj.length >= 2) {
+        ctx.beginPath();
+        traj.forEach((pt, i) => {
+          const [sx, sy] = toCvs(pt[1], pt[2]);
+          if (i === 0) ctx.moveTo(sx, sy);
+          else ctx.lineTo(sx, sy);
+        });
+        ctx.strokeStyle = 'rgba(250, 204, 21, 0.9)';
+        ctx.lineWidth = 2.2;
+        ctx.stroke();
+      } else {
+        const [tx, ty] = toCvs(plan.thrower_pos[0], plan.thrower_pos[1]);
+        const [ex, ey] = toCvs(plan.end_pos[0], plan.end_pos[1]);
+        ctx.beginPath();
+        ctx.moveTo(tx, ty);
+        ctx.lineTo(ex, ey);
+        ctx.strokeStyle = 'rgba(250, 204, 21, 0.85)';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
+
+      const [tx, ty] = toCvs(plan.thrower_pos[0], plan.thrower_pos[1]);
+      const [mx, my] = toCvs(plan.mid_pos[0], plan.mid_pos[1]);
+      const [ex, ey] = toCvs(plan.end_pos[0], plan.end_pos[1]);
+
+      // Landing marker
+      ctx.beginPath();
+      ctx.arc(ex, ey, 9, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(226, 232, 240, 0.35)';
+      ctx.strokeStyle = '#f8fafc';
+      ctx.lineWidth = 1.5;
+      ctx.fill();
+      ctx.stroke();
+
+      // Candidate camera & LOS occlusion rays
+      if (cand && cand.cam_pos) {
+        const [kx, ky] = toCvs(cand.cam_pos[0], cand.cam_pos[1]);
+        const rays = cand.rays || {};
+        const targets = [
+          { key: 'thrower', pt: [tx, ty] },
+          { key: 'mid', pt: [mx, my] },
+          { key: 'end', pt: [ex, ey] },
+        ];
+        for (const t of targets) {
+          const rinfo = rays[t.key] || { clear: true };
+          ctx.beginPath();
+          ctx.moveTo(kx, ky);
+          ctx.lineTo(t.pt[0], t.pt[1]);
+          ctx.strokeStyle = rinfo.clear ? 'rgba(74, 222, 128, 0.85)' : 'rgba(248, 113, 113, 0.92)';
+          ctx.lineWidth = t.key === 'thrower' ? 2.2 : 1.4;
+          ctx.setLineDash(rinfo.clear ? [] : [4, 3]);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          if (!rinfo.clear && rinfo.hit_world) {
+            const [hx, hy] = toCvs(rinfo.hit_world[0], rinfo.hit_world[1]);
+            ctx.strokeStyle = '#fb7185';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(hx - 4, hy - 4); ctx.lineTo(hx + 4, hy + 4);
+            ctx.moveTo(hx + 4, hy - 4); ctx.lineTo(hx - 4, hy + 4);
+            ctx.stroke();
+          }
+        }
+
+        // Camera diamond
+        ctx.fillStyle = cand.occluded ? '#f43f5e' : '#10b981';
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(kx, ky - 7); ctx.lineTo(kx + 7, ky);
+        ctx.lineTo(kx, ky + 7); ctx.lineTo(kx - 7, ky);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+
+      // Thrower dot
+      ctx.beginPath();
+      ctx.arc(tx, ty, 5.5, 0, Math.PI * 2);
+      ctx.fillStyle = '#3b82f6';
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.6;
+      ctx.fill();
+      ctx.stroke();
+
+      // Compact legend
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.82)';
+      ctx.fillRect(0, size - 22, size, 22);
+      ctx.font = '10px sans-serif';
+      ctx.fillStyle = '#e2e8f0';
+      ctx.fillText('蓝点:投掷  菱形:机位  绿:无遮挡  红:穿墙', 10, size - 7);
+      ctx.restore();
+    };
+
+    const updateSelectedCamTelemetry = (item, cand) => {
+      if (!cand) return;
+      drawCameraOcclusionDiagram(item, cand);
+      const badge = $('reviewOccBadge');
+      if (cand.occluded) {
+        badge.textContent = `穿墙风险 · ${cand.score}分`;
+        badge.className = 'occ-pill bad';
+      } else if (cand.score < 80) {
+        badge.textContent = `建议复核 · ${cand.score}分`;
+        badge.className = 'occ-pill warn';
+      } else {
+        badge.textContent = `无遮挡 · ${cand.score}分`;
+        badge.className = 'occ-pill ok';
+      }
+      $('reviewCamMetrics').innerHTML = `
+        <div class="cam-metric-cell"><span>避墙评分</span><strong>${cand.score}</strong></div>
+        <div class="cam-metric-cell"><span>离墙净空</span><strong>${cand.clearance_u}u</strong></div>
+        <div class="cam-metric-cell"><span>投掷视线</span><strong>${cand.rays?.thrower?.clear ? '清晰' : '受阻'}</strong></div>
+      `;
+      $('reviewCamReason').textContent = (cand.reasons && cand.reasons.length)
+        ? `检测备注: ${cand.reasons.join('；')}`
+        : `机位安全，${item.hlae_used ? 'HLAE mirv_campath 已启用' : '已生成 HLAE XML + 原生平滑追踪'}`;
+    };
+
+    const renderReviewDetail = (item) => {
+      if (!item) {
+        $('reviewEmptyState').classList.remove('hidden');
+        $('reviewDetailContent').classList.add('hidden');
+        return;
+      }
+      $('reviewEmptyState').classList.add('hidden');
+      $('reviewDetailContent').classList.remove('hidden');
+      $('reviewActionMsg').textContent = '';
+
+      const vid = $('reviewVideo');
+      vid.src = `/api/review/video/${encodeURIComponent(item.id)}?t=${Date.now()}`;
+      vid.load();
+
+      const lu = item.lineup || {};
+      const defaultName = item.review_note || `${(item.map_name || '').replace('de_', '').toUpperCase()} ${lu.kind_cn || '道具'} (${lu.style || '站投'})`;
+      $('reviewApproveName').value = defaultName;
+
+      const cands = (item.camera_plan && item.camera_plan.candidates) ? item.camera_plan.candidates : [];
+      const sel = $('reviewCamSelect');
+      sel.innerHTML = '';
+      cands.forEach((c) => {
+        const opt = document.createElement('option');
+        opt.value = c.id;
+        const tag = c.occluded ? '[穿墙]' : (c.score >= 85 ? '[优]' : '[可用]');
+        opt.textContent = `#${c.rank} ${c.label} · ${c.score}分 · 净空${c.clearance_u}u ${tag}`;
+        sel.appendChild(opt);
+      });
+      if (item.selected_cam_id && cands.some((c) => c.id === item.selected_cam_id)) {
+        sel.value = item.selected_cam_id;
+      }
+      const curCand = cands.find((c) => c.id === sel.value) || cands[0];
+      updateSelectedCamTelemetry(item, curCand);
+    };
+
+    const refreshReviewQueue = async () => {
+      try {
+        const res = await fetch(`/api/review/list?status=${encodeURIComponent(reviewFilter)}`);
+        const data = await res.json();
+        reviewItems = data.items || [];
+        const badge = $('reviewPendingBadge');
+        badge.textContent = data.pending_count || 0;
+        badge.classList.toggle('hidden', (data.pending_count || 0) <= 0);
+
+        const box = $('reviewList');
+        if (!reviewItems.length) {
+          box.innerHTML = '<div class="empty-tip">当前筛选下没有审核片段</div>';
+          selectedReviewId = '';
+          renderReviewDetail(null);
+          return;
+        }
+        if (!selectedReviewId || !reviewItems.some((x) => x.id === selectedReviewId)) {
+          selectedReviewId = reviewItems[0].id;
+        }
+        box.innerHTML = '';
+        for (const it of reviewItems) {
+          const div = document.createElement('div');
+          div.className = 'review-item' + (it.id === selectedReviewId ? ' active' : '');
+          const pillCls = it.status === 'approved' ? 'ok' : (it.occluded ? 'bad' : (it.needs_human_review ? 'warn' : 'ok'));
+          const pillTxt = it.status === 'approved' ? '已入库' : (it.occluded ? '疑似挡墙' : `${Math.round(it.cam_score || 0)}分`);
+          div.innerHTML = `
+            <div class="util-top">
+              <strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${it.label || '未命名片段'}</strong>
+              <span class="occ-pill ${pillCls}">${pillTxt}</span>
+            </div>
+            <div class="util-bottom">
+              <span class="kill-meta">${it.map_name} · R${it.round_num} · ${it.selected_cam_label || '-'}</span>
+            </div>
+          `;
+          div.addEventListener('click', () => {
+            selectedReviewId = it.id;
+            box.querySelectorAll('.review-item').forEach((el) => el.classList.remove('active'));
+            div.classList.add('active');
+            renderReviewDetail(it);
+          });
+          box.appendChild(div);
+        }
+        renderReviewDetail(reviewItems.find((x) => x.id === selectedReviewId));
+      } catch (e) {}
+    };
+
+    $('btnOpenReviewModal').addEventListener('click', () => {
+      $('reviewModal').classList.remove('hidden');
+      refreshReviewQueue();
+    });
+    $('btnCloseReviewModal').addEventListener('click', () => {
+      $('reviewModal').classList.add('hidden');
+      const vid = $('reviewVideo');
+      if (vid) vid.pause();
+    });
+
+    document.querySelectorAll('#reviewFilterGroup .seg-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        reviewFilter = btn.dataset.filter;
+        document.querySelectorAll('#reviewFilterGroup .seg-btn').forEach((b) =>
+          b.classList.toggle('active', b.dataset.filter === reviewFilter)
+        );
+        refreshReviewQueue();
+      });
+    });
+
+    $('reviewCamSelect').addEventListener('change', () => {
+      const item = reviewItems.find((x) => x.id === selectedReviewId);
+      if (!item || !item.camera_plan) return;
+      const cand = (item.camera_plan.candidates || []).find((c) => c.id === $('reviewCamSelect').value);
+      if (cand) updateSelectedCamTelemetry(item, cand);
+    });
+
+    $('btnApproveReview').addEventListener('click', async () => {
+      if (!selectedReviewId) return;
+      const name = $('reviewApproveName').value.trim();
+      const res = await fetch('/api/review/approve', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: selectedReviewId, name }),
+      });
+      const data = await res.json();
+      if (data.ok) {
+        $('reviewActionMsg').textContent = `已通过审核并加入练习控制台道具库：${data.utility?.name || name}`;
+        $('reviewActionMsg').classList.remove('err');
+        refreshReviewQueue();
+      } else {
+        $('reviewActionMsg').textContent = data.error || '操作失败';
+        $('reviewActionMsg').classList.add('err');
+      }
+    });
+
+    $('btnDeleteReview').addEventListener('click', async () => {
+      if (!selectedReviewId) return;
+      await fetch('/api/review/reject', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: selectedReviewId, remove: true }),
+      });
+      selectedReviewId = '';
+      refreshReviewQueue();
+    });
+
+    $('btnOpenReviewFile').addEventListener('click', async () => {
+      const item = reviewItems.find((x) => x.id === selectedReviewId);
+      if (!item || !item.video_path) return;
+      await fetch('/api/tactics/open-dir', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: item.video_path }),
+      });
+    });
+
+    $('btnRerecordCam').addEventListener('click', async () => {
+      if (!selectedReviewId) return;
+      const camId = $('reviewCamSelect').value;
+      $('reviewActionMsg').textContent = '正在切换机位重新录制...';
+      $('reviewActionMsg').classList.remove('err');
+      const res = await fetch('/api/review/rerecord', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: selectedReviewId, camera_id: camId }),
+      });
+      const data = await res.json();
+      if (!data.ok) {
+        $('reviewActionMsg').textContent = data.error || '重录启动失败';
+        $('reviewActionMsg').classList.add('err');
+        return;
+      }
+      const waitTimer = setInterval(async () => {
+        const sr = await fetch('/api/tactics/record-status');
+        const st = await sr.json();
+        $('reviewActionMsg').textContent = st.current_label || '重录中...';
+        if (!st.running) {
+          clearInterval(waitTimer);
+          if (st.error) {
+            $('reviewActionMsg').textContent = st.error;
+            $('reviewActionMsg').classList.add('err');
+          } else {
+            $('reviewActionMsg').textContent = '新机位录制完成，已自动刷新预览。';
+            refreshReviewQueue();
+          }
+        }
+      }, 1000);
+    });
+
+    // =========================================================================
+    // Interactive Utility Practice Console (Dojo)
+    // =========================================================================
+    let dojoLibrary = [];
+    let dojoCheckedIds = new Set();
+    let dojoFocusedId = '';
+    let dojoPollTimer = null;
+    let lastShownDojoUtilId = '';
+
+    const drawDojoMiniPreview = (util) => {
+      const cvs = $('dojoMiniCanvas');
+      if (!cvs || !util) return;
+      const ctx = cvs.getContext('2d');
+      const W = 300, H = 220;
+      const dpr = window.devicePixelRatio || 1;
+      if (cvs.width !== W * dpr) {
+        cvs.width = W * dpr;
+        cvs.height = H * dpr;
+      }
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.fillStyle = '#0b1220';
+      ctx.fillRect(0, 0, W, H);
+
+      const mapName = util.map_name || 'de_mirage';
+      const cfg = radar && radar.mapData ? radar.mapData[mapName] : null;
+      if (!cfg) return;
+
+      const w2m = (wx, wy) => [(wx - cfg.pos_x) / cfg.scale, (cfg.pos_y - wy) / cfg.scale];
+      const [sxM, syM] = w2m(util.x || 0, util.y || 0);
+      const hasDet = util.det_x !== null && util.det_x !== undefined;
+      const [exM, eyM] = hasDet ? w2m(util.det_x, util.det_y) : [sxM + 80, syM];
+
+      const span = Math.max(220, Math.hypot(exM - sxM, eyM - syM) * 1.65);
+      const cxM = (sxM + exM) / 2;
+      const cyM = (syM + eyM) / 2;
+      const vx0 = Math.max(0, Math.min(1024 - span, cxM - span / 2));
+      const vy0 = Math.max(0, Math.min(1024 - span, cyM - span / 2));
+      const toC = (wx, wy) => {
+        const [mx, my] = w2m(wx, wy);
+        return [((mx - vx0) / span) * W, ((my - vy0) / span) * H];
+      };
+
+      const img = getCachedMapImg(mapName, () => drawDojoMiniPreview(util));
+      if (img && img.complete && img.naturalWidth > 0) {
+        ctx.drawImage(img, vx0, vy0, span, span, 0, 0, W, H);
+      }
+
+      const [tx, ty] = toC(util.x || 0, util.y || 0);
+      if (Array.isArray(util.trajectory) && util.trajectory.length >= 2) {
+        ctx.beginPath();
+        util.trajectory.forEach((pt, i) => {
+          const [px, py] = toC(pt[1], pt[2]);
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        });
+        ctx.strokeStyle = 'rgba(250, 204, 21, 0.92)';
+        ctx.lineWidth = 2.4;
+        ctx.stroke();
+      } else if (hasDet) {
+        const [ex, ey] = toC(util.det_x, util.det_y);
+        ctx.beginPath();
+        ctx.moveTo(tx, ty);
+        ctx.lineTo(ex, ey);
+        ctx.strokeStyle = 'rgba(250, 204, 21, 0.88)';
+        ctx.lineWidth = 2.2;
+        ctx.stroke();
+      }
+
+      if (hasDet) {
+        const [ex, ey] = toC(util.det_x, util.det_y);
+        ctx.beginPath();
+        ctx.arc(ex, ey, 11, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(226, 232, 240, 0.42)';
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.6;
+        ctx.fill();
+        ctx.stroke();
+      }
+
+      // Thrower spot + aim direction
+      const rad = -((util.yaw || 0) * Math.PI) / 180;
+      ctx.beginPath();
+      ctx.moveTo(tx, ty);
+      ctx.lineTo(tx + Math.cos(rad) * 26, ty + Math.sin(rad) * 26);
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 2.2;
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(tx, ty, 6, 0, Math.PI * 2);
+      ctx.fillStyle = '#2563eb';
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.8;
+      ctx.fill();
+      ctx.stroke();
+    };
+
+    const showDojoUtilityShowcase = (util) => {
+      if (!util) {
+        $('dojoCurTitle').textContent = '请从左侧勾选道具';
+        $('dojoCurMeta').textContent = '-';
+        $('dojoDemoVideo').classList.add('hidden');
+        $('dojoMiniCanvas').classList.remove('hidden');
+        return;
+      }
+      $('dojoCurTitle').textContent = util.name;
+      $('dojoCurMeta').textContent = `${util.map_name} · ${util.kind_cn} (${util.style}) · Pitch ${util.pitch}° / Yaw ${util.yaw}°`;
+      const vid = $('dojoDemoVideo');
+      const cvs = $('dojoMiniCanvas');
+      if (util.video_path) {
+        cvs.classList.add('hidden');
+        vid.classList.remove('hidden');
+        if (lastShownDojoUtilId !== util.id) {
+          vid.src = `/api/dojo/video/${encodeURIComponent(util.id)}?t=${Date.now()}`;
+          vid.load();
+          lastShownDojoUtilId = util.id;
+        }
+      } else {
+        vid.pause();
+        vid.classList.add('hidden');
+        cvs.classList.remove('hidden');
+        lastShownDojoUtilId = util.id;
+        drawDojoMiniPreview(util);
+      }
+    };
+
+    const refreshDojoLibrary = async () => {
+      try {
+        const mapVal = $('dojoMapFilter').value || 'ALL';
+        const res = await fetch(`/api/dojo/library?map=${encodeURIComponent(mapVal)}`);
+        const data = await res.json();
+        dojoLibrary = data.items || [];
+        $('dojoLibCount').textContent = `${data.total || 0} 颗`;
+
+        // Sync map dropdown options
+        const sel = $('dojoMapFilter');
+        const prevMap = sel.value;
+        sel.innerHTML = '<option value="ALL">全部地图</option>';
+        for (const m of data.maps || []) {
+          const opt = document.createElement('option');
+          opt.value = m;
+          opt.textContent = m;
+          sel.appendChild(opt);
+        }
+        if ([...sel.options].some((o) => o.value === prevMap)) sel.value = prevMap;
+
+        const box = $('dojoLibList');
+        if (!dojoLibrary.length) {
+          box.innerHTML = '<div class="empty-tip">道具库为空，可在「道具复盘」点收藏或通过审核队列入库</div>';
+          showDojoUtilityShowcase(null);
+          return;
+        }
+
+        if (!dojoFocusedId || !dojoLibrary.some((u) => u.id === dojoFocusedId)) {
+          dojoFocusedId = dojoLibrary[0].id;
+        }
+        if (dojoCheckedIds.size === 0) {
+          dojoCheckedIds.add(dojoLibrary[0].id);
+        }
+
+        box.innerHTML = '';
+        for (const u of dojoLibrary) {
+          const div = document.createElement('div');
+          div.className = 'dojo-lib-item' + (u.id === dojoFocusedId ? ' active' : '');
+          const stCls = u.status === 'mastered' ? 'ok' : (u.status === 'practicing' ? 'warn' : '');
+          const stTxt = u.status === 'mastered'
+            ? '已掌握'
+            : (u.status === 'practicing' ? `考核 ${u.mastery_reps_done}/${u.target_mastery_reps}` : '未练');
+          div.innerHTML = `
+            <div class="util-top">
+              <label style="display:flex;align-items:center;gap:6px;min-width:0;cursor:pointer;flex:1;">
+                <input type="checkbox" class="dojo-chk" ${dojoCheckedIds.has(u.id) ? 'checked' : ''} />
+                <strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${u.name}</strong>
+              </label>
+              <span class="occ-pill ${stCls}">${stTxt}</span>
+            </div>
+            <div class="util-bottom">
+              <span class="kill-meta">${u.map_name} · ${u.kind_cn} · ${u.style}${u.video_path ? ' · 含视频' : ''}</span>
+              <div class="util-btn-group">
+                <button class="btn btn-xs btn-glass btn-dojo-rename" title="重命名">改名</button>
+                <button class="btn btn-xs btn-glass btn-dojo-del" title="删除">删</button>
+              </div>
+            </div>
+          `;
+          div.querySelector('.dojo-chk').addEventListener('change', (e) => {
+            e.stopPropagation();
+            if (e.target.checked) dojoCheckedIds.add(u.id);
+            else dojoCheckedIds.delete(u.id);
+          });
+          div.addEventListener('click', (e) => {
+            if (e.target.closest('button') || e.target.closest('input')) return;
+            dojoFocusedId = u.id;
+            box.querySelectorAll('.dojo-lib-item').forEach((el) => el.classList.remove('active'));
+            div.classList.add('active');
+            showDojoUtilityShowcase(u);
+          });
+          div.querySelector('.btn-dojo-rename').addEventListener('click', async () => {
+            const next = prompt('修改道具名称：', u.name);
+            if (!next || !next.trim()) return;
+            await fetch('/api/dojo/library/rename', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ id: u.id, name: next.trim() }),
+            });
+            refreshDojoLibrary();
+          });
+          div.querySelector('.btn-dojo-del').addEventListener('click', async () => {
+            dojoCheckedIds.delete(u.id);
+            await fetch('/api/dojo/library/delete', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ id: u.id }),
+            });
+            refreshDojoLibrary();
+          });
+          box.appendChild(div);
+        }
+
+        const activeUtil = dojoLibrary.find((u) => u.id === dojoFocusedId) || dojoLibrary[0];
+        showDojoUtilityShowcase(activeUtil);
+      } catch (e) {}
+    };
+
+    const renderDojoSession = (s) => {
+      if (!s) return;
+      $('btnDojoStop').classList.toggle('hidden', !s.active);
+      $('dojoSessionMsg').textContent = s.message || '就绪';
+      $('dojoErrorMsg').textContent = s.error || '';
+      $('dojoErrorMsg').classList.toggle('err', Boolean(s.error));
+
+      const badge = $('dojoStageBadge');
+      if (!s.active) {
+        badge.textContent = '未开始';
+        badge.className = 'occ-pill';
+        $('dojoProgressText').textContent = '0 / 0';
+        $('dojoProgressFill').style.width = '0%';
+      } else if (s.launching) {
+        badge.textContent = '启动 CS2 中';
+        badge.className = 'occ-pill warn';
+      } else if (s.stage === 'completed') {
+        badge.textContent = '全部达标';
+        badge.className = 'occ-pill ok';
+        $('dojoProgressFill').style.width = '100%';
+      } else {
+        const isGuided = s.stage === 'guided';
+        const target = isGuided ? Math.max(1, s.guided_target) : Math.max(1, s.mastery_target);
+        badge.textContent = isGuided ? `引导 ${s.stage_reps}/${target}` : `盲瞄考核 ${s.stage_reps}/${target}`;
+        badge.className = isGuided ? 'occ-pill warn' : 'occ-pill ok';
+
+        const totalU = Math.max(1, (s.queue || []).length);
+        const stepPerU = s.guided_target + s.mastery_target;
+        const doneInU = isGuided ? s.stage_reps : (s.guided_target + s.stage_reps);
+        const pct = Math.min(100, Math.round(((s.current_index * stepPerU + doneInU) / Math.max(1, totalU * stepPerU)) * 100));
+        $('dojoProgressText').textContent = `道具 ${s.current_index + 1}/${totalU} · ${pct}%`;
+        $('dojoProgressFill').style.width = `${pct}%`;
+
+        if (s.current_utility) {
+          showDojoUtilityShowcase(s.current_utility);
+        }
+      }
+
+      const tel = s.telemetry;
+      if (tel) {
+        $('telPosErr').textContent = `${tel.pos_error_u}u`;
+        $('telPosErr').className = 'tel-val ' + (tel.pos_ok ? 'ok' : 'warn');
+        $('telPitchErr').textContent = `${tel.pitch_error_deg}°`;
+        $('telPitchErr').className = 'tel-val ' + (tel.pitch_error_deg <= 2.4 ? 'ok' : 'warn');
+        $('telYawErr').textContent = `${tel.yaw_error_deg}°`;
+        $('telYawErr').className = 'tel-val ' + (tel.yaw_error_deg <= 2.4 ? 'ok' : 'warn');
+        $('telReadyState').textContent = tel.ready ? '精准到位' : (tel.pos_ok ? '微调准星' : '请归位');
+        $('telReadyState').className = 'tel-val ' + (tel.ready ? 'ok' : 'warn');
+      } else {
+        $('telPosErr').textContent = '--';
+        $('telPosErr').className = 'tel-val';
+        $('telPitchErr').textContent = '--';
+        $('telPitchErr').className = 'tel-val';
+        $('telYawErr').textContent = '--';
+        $('telYawErr').className = 'tel-val';
+        $('telReadyState').textContent = s.cs2_ready ? '同步中' : '等待 CS2';
+        $('telReadyState').className = 'tel-val';
+      }
+    };
+
+    const pollDojoSession = async () => {
+      try {
+        const res = await fetch('/api/dojo/session');
+        const s = await res.json();
+        renderDojoSession(s);
+      } catch (e) {}
+    };
+
+    $('btnOpenDojoModal').addEventListener('click', () => {
+      $('dojoModal').classList.remove('hidden');
+      refreshDojoLibrary();
+      pollDojoSession();
+      if (dojoPollTimer) clearInterval(dojoPollTimer);
+      dojoPollTimer = setInterval(pollDojoSession, 900);
+    });
+    $('btnCloseDojoModal').addEventListener('click', () => {
+      $('dojoModal').classList.add('hidden');
+      const vid = $('dojoDemoVideo');
+      if (vid) vid.pause();
+      if (dojoPollTimer) {
+        clearInterval(dojoPollTimer);
+        dojoPollTimer = null;
+      }
+    });
+    $('dojoMapFilter').addEventListener('change', refreshDojoLibrary);
+    $('btnDojoSelectMap').addEventListener('click', () => {
+      const targetMap = $('dojoMapFilter').value !== 'ALL'
+        ? $('dojoMapFilter').value
+        : (dojoLibrary[0]?.map_name || '');
+      dojoCheckedIds.clear();
+      for (const u of dojoLibrary) {
+        if (!targetMap || u.map_name === targetMap) dojoCheckedIds.add(u.id);
+      }
+      refreshDojoLibrary();
+    });
+
+    $('btnDojoStartCs2').addEventListener('click', async () => {
+      let ids = [...dojoCheckedIds].filter((id) => dojoLibrary.some((u) => u.id === id));
+      if (!ids.length && dojoFocusedId) ids = [dojoFocusedId];
+      if (!ids.length) {
+        $('dojoErrorMsg').textContent = '请先在左侧收藏并勾选至少 1 颗道具';
+        $('dojoErrorMsg').classList.add('err');
+        return;
+      }
+      const res = await fetch('/api/dojo/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          utility_ids: ids,
+          guided_target: Number($('dojoGuidedReps').value || 2),
+          mastery_target: Number($('dojoMasteryReps').value || 3),
+          auto_launch_cs2: true,
+        }),
+      });
+      const data = await res.json();
+      if (!data.ok) {
+        $('dojoErrorMsg').textContent = data.error || '启动失败';
+        $('dojoErrorMsg').classList.add('err');
+      } else {
+        renderDojoSession(data.session);
+      }
+    });
+
+    $('btnDojoStop').addEventListener('click', async () => {
+      const res = await fetch('/api/dojo/action', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'stop' }),
+      });
+      const data = await res.json();
+      if (data.session) renderDojoSession(data.session);
+      refreshDojoLibrary();
+    });
+
+    document.querySelectorAll('[data-dojo-act]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const act = btn.dataset.dojoAct;
+        const res = await fetch('/api/dojo/action', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: act }),
+        });
+        const data = await res.json();
+        if (data.ok && data.session) {
+          renderDojoSession(data.session);
+          if (act === 'mark_rep') refreshDojoLibrary();
+        } else if (data.error) {
+          $('dojoErrorMsg').textContent = data.error;
+          $('dojoErrorMsg').classList.add('err');
+        }
+      });
+    });
   }
 
   // ---------- Init ----------
@@ -1872,6 +2733,7 @@
     const params = new URLSearchParams(window.location.search);
     if (!params.get('nosse')) connectSSE();
     updateSyncUI();
+    if (typeof window.__refreshReviewBadge === 'function') window.__refreshReviewBadge();
     requestAnimationFrame(loop);
 
     // Optional URL params: ?demo=mirage&view=replay|routes|grid&sec=14&hud=1&focus=1&tab=utils
@@ -1953,6 +2815,12 @@
       } catch (e) {
         console.warn('autoload failed:', e);
       }
+    }
+    const directModal = params.get('modal');
+    if (directModal === 'review') {
+      $('btnOpenReviewModal').click();
+    } else if (directModal === 'dojo') {
+      $('btnOpenDojoModal').click();
     }
   }
 

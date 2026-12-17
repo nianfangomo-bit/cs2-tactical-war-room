@@ -154,7 +154,7 @@ def parse_demo_file(demo_path: str, cache_dir: str, force: bool = False) -> Dict
         raise FileNotFoundError(f"Demo file not found: {demo_path}")
 
     stat = path_obj.stat()
-    cache_key_raw = f"{path_obj.resolve()}|{stat.st_size}|{int(stat.st_mtime)}|v6"
+    cache_key_raw = f"{path_obj.resolve()}|{stat.st_size}|{int(stat.st_mtime)}|v7"
     demo_id = hashlib.md5(cache_key_raw.encode("utf-8")).hexdigest()[:12]
     cache_file = Path(cache_dir) / f"{demo_id}.json"
 
@@ -215,6 +215,39 @@ def parse_demo_file(demo_path: str, cache_dir: str, force: bool = False) -> Dict
         "weapon_fire",
         player=["X", "Y", "Z", "pitch", "yaw", "velocity_X", "velocity_Y", "velocity_Z", "team_num"],
     )
+
+    # 3D grenade flight trajectories (sampled per 4 ticks for third-person camera tracking)
+    nade_traj_by_key: Dict[Any, List[List[float]]] = {}
+    try:
+        g_df = parser.parse_grenades()
+        if isinstance(g_df, pd.DataFrame) and not g_df.empty:
+            g_df = g_df.dropna(subset=["x", "y", "z"])
+            # Subsample every 4th tick to keep cache fast & compact
+            g_df = g_df[g_df["tick"] % 4 == 0]
+            for row in g_df.itertuples(index=False):
+                gtype = _safe_str(getattr(row, "grenade_type", "")).lower()
+                if "smoke" in gtype:
+                    gkind = "smoke"
+                elif "flash" in gtype:
+                    gkind = "flash"
+                elif "hegrenade" in gtype:
+                    gkind = "he"
+                elif "molotov" in gtype or "incendiary" in gtype:
+                    gkind = "molotov"
+                else:
+                    continue
+                sid = _safe_str(getattr(row, "steamid", ""))
+                eid = _safe_int(getattr(row, "grenade_entity_id", -1), -1)
+                if not sid or eid < 0:
+                    continue
+                nade_traj_by_key.setdefault((sid, gkind, eid), []).append([
+                    int(row.tick),
+                    round(_safe_float(row.x), 1),
+                    round(_safe_float(row.y), 1),
+                    round(_safe_float(row.z), 1),
+                ])
+    except Exception:
+        nade_traj_by_key = {}
 
     # Organize players globally
     player_roster: Dict[str, Dict[str, Any]] = {}
@@ -318,6 +351,7 @@ def parse_demo_file(demo_path: str, cache_dir: str, force: bool = False) -> Dict
                 end_t = t + default_dur
             all_nades.append({
                 "kind": kind,
+                "entityid": eid,
                 "tick": t,
                 "end_tick": max(t + TICK_RATE, end_t),
                 "x": _safe_float(row.get("x")),
@@ -493,9 +527,25 @@ def parse_demo_file(demo_path: str, cache_dir: str, force: bool = False) -> Dict
                 item["det_x"] = nd["x"]
                 item["det_y"] = nd["y"]
                 item["det_z"] = nd["z"]
+                item["entityid"] = nd.get("entityid", -1)
                 nd["throw_sec"] = item["sec"]
                 nd["throw_x"] = item["x"]
                 nd["throw_y"] = item["y"]
+
+                # Attach exact 3D grenade flight trajectory for third-person camera planning
+                eid = nd.get("entityid", -1)
+                raw_pts = nade_traj_by_key.get((lu["steamid"], lu["kind"], eid), [])
+                seg_pts = [pt for pt in raw_pts if lu["tick"] - 4 <= pt[0] <= nd["tick"] + 8] if raw_pts else []
+                # Molotov/incendiary spawns a separate CInferno entity on detonate, so match by (steamid, kind) + tick window
+                if not seg_pts:
+                    for (k_sid, k_kind, _k_eid), pts_list in nade_traj_by_key.items():
+                        if k_sid == lu["steamid"] and k_kind == lu["kind"]:
+                            cand = [pt for pt in pts_list if lu["tick"] - 4 <= pt[0] <= nd["tick"] + 8]
+                            if len(cand) > len(seg_pts):
+                                seg_pts = cand
+                if seg_pts:
+                    item["trajectory"] = seg_pts[:64]
+                    item["apex_z"] = max(pt[3] for pt in seg_pts)
             r_lineups.append(item)
 
         # Compute team economy at freeze_end (or closest tick >= freeze_end)

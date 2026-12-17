@@ -1000,3 +1000,265 @@ textarea.cfg-textarea {
   min-width: 0;
 }
 .playdemo-box { margin-top: 10px; padding-top: 12px; border-top: 1px solid var(--border); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+/* Navigation badge for pending human review clips */
+.nav-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 99px;
+  background: var(--accent);
+  color: #fff;
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 800;
+}
+
+.btn-danger-outline {
+  color: var(--danger);
+  border-color: #fecdd3;
+}
+.btn-danger-outline:hover {
+  background: #fff1f2;
+  border-color: var(--danger);
+}
+
+/* Wide Split Modals (Review Queue & Practice Dojo) */
+.modal-xl {
+  width: 1040px;
+  max-width: 96vw;
+  height: 84vh;
+  max-height: 820px;
+}
+
+.split-modal-body {
+  display: grid;
+  grid-template-columns: 310px 1fr;
+  gap: 14px;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.split-left {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-right: 1px solid var(--border);
+  padding-right: 12px;
+}
+
+.split-right {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+/* Review Queue Items & Video/Occlusion Diagram */
+.review-item, .dojo-lib-item {
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 8px 9px;
+  background: var(--surface-alt);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.review-item:hover, .dojo-lib-item:hover {
+  border-color: #93c5fd;
+  background: #fff;
+}
+
+.review-item.active, .dojo-lib-item.active {
+  border-color: var(--primary);
+  background: #eff6ff;
+}
+
+.review-video-wrap {
+  width: 100%;
+  background: #0b1220;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid #1e293b;
+  aspect-ratio: 16 / 9;
+  max-height: 310px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.review-video-wrap video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: #0b1220;
+}
+
+.review-diag-grid {
+  display: flex;
+  gap: 12px;
+  align-items: stretch;
+}
+
+.cam-canvas-card {
+  width: 230px;
+  height: 230px;
+  flex-shrink: 0;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #0b1220;
+  border: 1px solid #1e293b;
+}
+
+.cam-canvas-card canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.occ-pill {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 99px;
+  font-family: var(--mono);
+  background: #e2e8f0;
+  color: #334155;
+}
+.occ-pill.ok { background: #dcfce7; color: #15803d; }
+.occ-pill.warn { background: #fef3c7; color: #b45309; }
+.occ-pill.bad { background: #ffe4e6; color: #be123c; }
+
+.cam-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.cam-metric-cell {
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 5px 7px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cam-metric-cell span { font-size: 10px; color: var(--muted); }
+.cam-metric-cell strong { font-size: 12px; font-family: var(--mono); color: var(--text); }
+
+.review-action-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Dojo Practice Console */
+.dojo-showcase-grid {
+  display: flex;
+  gap: 12px;
+  align-items: stretch;
+}
+
+.dojo-media-box {
+  width: 300px;
+  height: 220px;
+  flex-shrink: 0;
+  background: #0b1220;
+  border-radius: 10px;
+  border: 1px solid #1e293b;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.dojo-media-box video,
+.dojo-media-box canvas {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.dojo-plan-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  font-size: 12px;
+  color: #334155;
+  margin-top: 4px;
+}
+
+.dojo-progress-track {
+  width: 100%;
+  height: 8px;
+  border-radius: 99px;
+  background: #e2e8f0;
+  overflow: hidden;
+}
+
+.dojo-progress-fill {
+  height: 100%;
+  border-radius: 99px;
+  background: linear-gradient(90deg, #2563eb, #10b981);
+  transition: width 0.25s ease;
+}
+
+.dojo-telemetry-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.tel-box {
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 7px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tel-label { font-size: 10.5px; color: var(--muted); }
+.tel-val { font-size: 13px; font-weight: 800; font-family: var(--mono); color: var(--text); }
+.tel-val.ok { color: var(--ok); }
+.tel-val.warn { color: var(--accent); }
+.tel-val.bad { color: var(--danger); }
+
+.dojo-controls-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.util-btn-group {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.util-btn-group .btn {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.dojo-lib-item .kill-meta {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}

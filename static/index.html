@@ -45,17 +45,23 @@
         <button class="seg-btn" data-mode="both" title="网页与 CS2 客户端双向实时联动">双向</button>
       </div>
       <button class="btn btn-glass btn-sm" id="btnFocusCanvas" title="快捷键 F：收起/展开侧栏">
-        专注大屏
+        大屏
       </button>
       <button class="btn btn-glass btn-sm" id="btnHudMode" title="隐藏全部 UI，仅保留 2D 小地图">
         小地图
       </button>
+      <button class="btn btn-glass btn-sm" id="btnOpenReviewModal" title="人工审核第三人称道具片段并切换避墙机位">
+        审核队列 <span class="nav-badge hidden" id="reviewPendingBadge">0</span>
+      </button>
+      <button class="btn btn-primary btn-sm" id="btnOpenDojoModal" title="个人道具积累库与 CS2 互动练习控制台">
+        练习控制台
+      </button>
       <button class="btn btn-glass btn-sm" id="btnCfgMgr" title="备份/恢复游戏原生 CFG，管理录制专用 CFG">
-        CFG 管理
+        CFG
       </button>
       <button class="btn btn-glass btn-sm" id="btnCs2Setup">
         <span class="status-dot" id="cs2StatusDot"></span>
-        CS2 连接
+        CS2
       </button>
     </div>
   </header>
@@ -356,10 +362,19 @@
             <div class="rec-filter-row">
               <span>画面</span>
               <select id="recModeSelect" class="select-sm" style="flex:1;">
-                <option value="radar2d">2D 战术雷达（免开游戏，秒出片）</option>
-                <option value="cs2">CS2 第一视角（自动启动 CS2 录屏）</option>
+                <option value="hlae_3p">第三人称避墙机位 (HLAE / 原生平滑追踪)</option>
+                <option value="dual_1p_3p">双视角教学 (1P 瞄点 + 3P 避墙落点)</option>
+                <option value="preview_3p">3P 避墙机位预览 (免开游戏，推入审核)</option>
+                <option value="cs2">CS2 第一视角 (1P POV)</option>
+                <option value="radar2d">2D 战术雷达 (免开游戏，秒出片)</option>
               </select>
             </div>
+            <div class="rec-filter-row" id="recHlaeRow">
+              <span>HLAE</span>
+              <input type="text" id="inputHlaePath" class="input" style="padding:4px 8px;font-size:11px;" placeholder="可选：HLAE.exe 路径（留空则自动检测/用原生平滑追踪）" />
+              <button class="btn btn-xs btn-glass" id="btnSaveHlaePath">保存</button>
+            </div>
+            <div class="sc-sub" id="recHlaeStatus" style="margin-top:-2px;">-</div>
             <div class="rec-filter-row">
               <span>内容</span>
               <select id="recScopeSelect" class="select-sm" style="flex:1;">
@@ -403,6 +418,7 @@
             <div class="local-dir-row" style="margin-top:auto;">
               <button class="btn btn-primary" id="btnStartBatchRecord" style="flex:1;">开始录制</button>
               <button class="btn btn-outline hidden" id="btnStopBatchRecord">停止</button>
+              <button class="btn btn-glass hidden" id="btnGoReviewFromRec">打开审核</button>
               <button class="btn btn-accent hidden" id="btnOpenRecordDir">打开目录</button>
             </div>
           </div>
@@ -457,7 +473,166 @@
     </div>
   </div>
 
-  <script src="/radar.js?v=10"></script>
-  <script src="/app.js?v=10"></script>
+  <!-- Modal: Third-Person Human Review Queue -->
+  <div class="modal-backdrop hidden" id="reviewModal">
+    <div class="modal modal-xl">
+      <div class="modal-head">
+        <div style="display:flex;align-items:center;gap:10px;">
+          <h3>第三人称道具审核队列</h3>
+          <div class="segmented" id="reviewFilterGroup">
+            <button class="seg-btn active" data-filter="pending">待审核</button>
+            <button class="seg-btn" data-filter="approved">已入库</button>
+            <button class="seg-btn" data-filter="all">全部</button>
+          </div>
+        </div>
+        <button class="btn btn-xs btn-glass" id="btnCloseReviewModal">关闭</button>
+      </div>
+      <div class="modal-body split-modal-body">
+        <div class="split-left">
+          <div class="list-box flex-grow" id="reviewList">
+            <div class="empty-tip">暂无待审核片段</div>
+          </div>
+        </div>
+
+        <div class="split-right" id="reviewDetailPane">
+          <div class="empty-tip" id="reviewEmptyState" style="margin:auto;">
+            在「道具复盘 → 批量录屏」选择第三人称或机位预览，录制片段将自动进入此处审核。
+          </div>
+
+          <div id="reviewDetailContent" class="hidden" style="display:flex;flex-direction:column;gap:10px;height:100%;">
+            <div class="review-video-wrap">
+              <video id="reviewVideo" controls playsinline></video>
+            </div>
+
+            <div class="review-diag-grid">
+              <div class="cam-canvas-card">
+                <canvas id="reviewCamCanvas" width="230" height="230"></canvas>
+              </div>
+              <div class="status-card" style="flex:1;min-width:0;">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+                  <div class="sc-label">避墙机位检测与备选角度</div>
+                  <span class="occ-pill" id="reviewOccBadge">-</span>
+                </div>
+                <select id="reviewCamSelect" class="select-sm" style="width:100%;"></select>
+                <div class="cam-metrics-grid" id="reviewCamMetrics"></div>
+                <div class="sc-sub" id="reviewCamReason">-</div>
+                <div class="local-dir-row" style="margin-top:auto;">
+                  <button class="btn btn-sm btn-accent" id="btnRerecordCam" style="flex:1;">换此机位重录</button>
+                  <button class="btn btn-sm btn-glass" id="btnOpenReviewFile">打开文件</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="review-action-bar">
+              <input type="text" id="reviewApproveName" class="input" placeholder="输入道具名称（如：Mirage B二楼瞬爆闪）" />
+              <button class="btn btn-primary" id="btnApproveReview">通过并加入练习库</button>
+              <button class="btn btn-outline btn-danger-outline" id="btnDeleteReview">删除</button>
+            </div>
+            <div class="status-msg" id="reviewActionMsg" style="margin-top:0;"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Interactive Utility Practice Console (Dojo) -->
+  <div class="modal-backdrop hidden" id="dojoModal">
+    <div class="modal modal-xl">
+      <div class="modal-head">
+        <div style="display:flex;align-items:center;gap:10px;">
+          <h3>道具互动练习控制台</h3>
+          <span class="count-chip" id="dojoLibCount">0 颗</span>
+        </div>
+        <button class="btn btn-xs btn-glass" id="btnCloseDojoModal">关闭</button>
+      </div>
+      <div class="modal-body split-modal-body">
+        <!-- Left: Personal Utility Library -->
+        <div class="split-left">
+          <div class="local-dir-row" style="margin-bottom:6px;">
+            <select id="dojoMapFilter" class="select-sm" style="flex:1;">
+              <option value="ALL">全部地图</option>
+            </select>
+            <button class="btn btn-xs btn-glass" id="btnDojoSelectMap">全选当前图</button>
+          </div>
+          <div class="list-box flex-grow" id="dojoLibList">
+            <div class="empty-tip">道具库为空，可在「道具复盘」点收藏或通过审核队列入库</div>
+          </div>
+        </div>
+
+        <!-- Right: Active Interactive CS2 Practice Console -->
+        <div class="split-right">
+          <div class="dojo-showcase-grid">
+            <div class="dojo-media-box" id="dojoMediaBox">
+              <video id="dojoDemoVideo" controls loop playsinline class="hidden"></video>
+              <canvas id="dojoMiniCanvas" width="280" height="210"></canvas>
+            </div>
+            <div class="status-card" style="flex:1;min-width:0;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+                <div class="sc-label">当前目标道具</div>
+                <span class="occ-pill" id="dojoStageBadge">未开始</span>
+              </div>
+              <div class="sc-val" id="dojoCurTitle" style="font-size:14px;">请从左侧勾选道具</div>
+              <div class="sc-sub" id="dojoCurMeta">-</div>
+
+              <div class="dojo-plan-row">
+                <label>引导 <input type="number" id="dojoGuidedReps" class="input-inline" style="width:48px;" value="2" min="0" max="10" /> 次</label>
+                <label>盲瞄考核 <input type="number" id="dojoMasteryReps" class="input-inline" style="width:48px;" value="3" min="1" max="10" /> 次</label>
+              </div>
+
+              <div class="local-dir-row" style="margin-top:auto;">
+                <button class="btn btn-primary" id="btnDojoStartCs2" style="flex:1;">启动 CS2 互动练习</button>
+                <button class="btn btn-outline hidden" id="btnDojoStop">结束</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Progress & Live Accuracy Calibration -->
+          <div class="status-card">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+              <div class="sc-label" id="dojoSessionMsg">勾选同图道具后点击启动，控制台将自动备份 CFG、启动 CS2、切图并引导投掷。</div>
+              <span class="hint" id="dojoProgressText" style="font-family:var(--mono);flex-shrink:0;">0 / 0</span>
+            </div>
+            <div class="dojo-progress-track">
+              <div class="dojo-progress-fill" id="dojoProgressFill" style="width:0%"></div>
+            </div>
+
+            <div class="dojo-telemetry-grid">
+              <div class="tel-box">
+                <span class="tel-label">站位误差</span>
+                <span class="tel-val" id="telPosErr">--</span>
+              </div>
+              <div class="tel-box">
+                <span class="tel-label">Pitch 误差</span>
+                <span class="tel-val" id="telPitchErr">--</span>
+              </div>
+              <div class="tel-box">
+                <span class="tel-label">Yaw 误差</span>
+                <span class="tel-val" id="telYawErr">--</span>
+              </div>
+              <div class="tel-box">
+                <span class="tel-label">瞄点校准</span>
+                <span class="tel-val" id="telReadyState">等待连接</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- One-Click In-Game Remote Controls -->
+          <div class="dojo-controls-bar">
+            <button class="btn btn-sm btn-glass" data-dojo-act="reset_spot">归位站位</button>
+            <button class="btn btn-sm btn-glass" data-dojo-act="lock_aim">锁回标准瞄点</button>
+            <button class="btn btn-sm btn-glass" data-dojo-act="switch_stage">切换 引导/盲瞄</button>
+            <button class="btn btn-sm btn-glass" data-dojo-act="rethrow">重放上次道具</button>
+            <button class="btn btn-sm btn-accent" data-dojo-act="mark_rep">计完成 +1</button>
+            <button class="btn btn-sm btn-glass" data-dojo-act="prev">上一颗</button>
+            <button class="btn btn-sm btn-glass" data-dojo-act="next">下一颗</button>
+          </div>
+          <div class="status-msg" id="dojoErrorMsg" style="margin-top:0;"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/radar.js?v=11"></script>
+  <script src="/app.js?v=11"></script>
 </body>
 </html>

@@ -2,6 +2,7 @@ cache/
 uploads/
 exports/
 cfg_profiles/
+data/
 __pycache__/
 server/__pycache__/
 *.pyc

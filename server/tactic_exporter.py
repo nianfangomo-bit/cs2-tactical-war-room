@@ -179,20 +179,33 @@ def pick_video_encoder(ffmpeg: str) -> List[str]:
 
 class FFmpegBatchRecorder:
     """
-    One-click automated tactical video recorder supporting two seamless modes:
-      1. 'radar2d' (zero game required, instant MP4): renders crisp 2D tactical replay clips
-         with player FOV cones, real aim pointers, grenade flight/bursts, and CJK title banners
-         directly from the parsed demo cache via Pillow + local FFmpeg.
-      2. 'cs2' (auto-launches CS2 if needed, auto-loads demo via playdemo, captures 3D POV):
-         drives CS2 via `-netconport` and captures each clip with FFmpeg, then concatenates.
+    One-click automated tactical video recorder supporting four modes:
+      1. 'radar2d': zero-game 2D tactical replay MP4 via Pillow + FFmpeg.
+      2. 'cs2': CS2 1st-person POV capture via netcon + FFmpeg.
+      3. 'hlae_3p': Third-person wall-occlusion-avoiding utility recording via HLAE mirv_campath
+         (or native CS2 spec_mode 1 + smooth interpolated spec_goto fallback when HLAE is absent),
+         automatically pushed into the Human Review Queue.
+      4. 'dual_1p_3p': 1st-person lineup aim + 3rd-person wall-free trajectory/landing stitched
+         into a single teaching clip and pushed into the Human Review Queue.
     """
 
-    def __init__(self, bridge, exports_dir: Path, static_dir: Optional[Path] = None, cache_dir: Optional[Path] = None, cfg_manager=None):
+    def __init__(
+        self,
+        bridge,
+        exports_dir: Path,
+        static_dir: Optional[Path] = None,
+        cache_dir: Optional[Path] = None,
+        cfg_manager=None,
+        camera_planner=None,
+        review_manager=None,
+    ):
         self.bridge = bridge
         self.exports_dir = exports_dir
         self.static_dir = static_dir or (exports_dir.parent / "static")
         self.cache_dir = cache_dir or (exports_dir.parent / "cache")
         self.cfg_manager = cfg_manager
+        self.camera_planner = camera_planner
+        self.review_manager = review_manager
         self.exports_dir.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
         self._stop_flag = False
@@ -200,10 +213,12 @@ class FFmpegBatchRecorder:
         self._status: Dict[str, Any] = {
             "running": False,
             "ffmpeg_path": find_ffmpeg_binary() or "",
+            "record_mode": "radar2d",
             "total": 0,
             "current": 0,
             "current_label": "",
             "clips": [],
+            "review_ids": [],
             "merged_video": "",
             "output_dir": "",
             "error": "",
@@ -243,33 +258,105 @@ class FFmpegBatchRecorder:
                 return {"ok": False, "error": "没有可录制的片段"}
 
             ts_tag = time.strftime("%Y%m%d_%H%M%S")
-            mode_tag = "2D" if record_mode == "radar2d" else "CS2"
+            mode_tags = {
+                "radar2d": "2D",
+                "cs2": "1P",
+                "hlae_3p": "3P",
+                "dual_1p_3p": "DUAL",
+                "preview_3p": "3P_PREVIEW",
+            }
+            mode_tag = mode_tags.get(record_mode, "CS2")
             out_dir = self.exports_dir / f"{map_name}_R{round_num}_{mode_tag}_{ts_tag}"
             out_dir.mkdir(parents=True, exist_ok=True)
+
+            label_map = {
+                "radar2d": "准备渲染 2D 战术视频...",
+                "preview_3p": "准备渲染第三人称机位校验预览...",
+                "cs2": "准备启动 CS2 第一视角录制...",
+                "hlae_3p": "准备计算避墙机位并启动第三人称录制...",
+                "dual_1p_3p": "准备计算避墙机位并启动双视角录制...",
+            }
 
             self._stop_flag = False
             self._status = {
                 "running": True,
                 "ffmpeg_path": ffmpeg,
+                "record_mode": record_mode,
                 "total": len(clips_spec),
                 "current": 0,
-                "current_label": "准备启动录制..." if record_mode == "cs2" else "准备渲染 2D 战术视频...",
+                "current_label": label_map.get(record_mode, "准备启动录制..."),
                 "clips": [],
+                "review_ids": [],
                 "merged_video": "",
                 "output_dir": str(out_dir),
                 "error": "",
                 "done": False,
             }
 
-        target = self._run_radar2d_worker if record_mode == "radar2d" else self._run_cs2_worker
+        if record_mode == "radar2d":
+            target = self._run_radar2d_worker
+        elif record_mode == "preview_3p":
+            target = self._run_preview3p_worker
+        elif record_mode in ("hlae_3p", "dual_1p_3p"):
+            target = self._run_third_person_worker
+        else:
+            target = self._run_cs2_worker
+
         t = threading.Thread(
             target=target,
-            args=(ffmpeg, out_dir, map_name, round_num, clips_spec, demo_id, demo_filepath, window_title, fps, timescale),
+            args=(ffmpeg, out_dir, map_name, round_num, clips_spec, demo_id, demo_filepath, window_title, fps, timescale, record_mode),
             daemon=True,
         )
         self._thread = t
         t.start()
         return {"ok": True, "status": self.get_status()}
+
+    def re_record_review_item(self, review_id: str, camera_id: str = "", record_mode: str = "") -> Dict[str, Any]:
+        """Re-record a queued clip using an alternate wall-checked camera angle."""
+        if not self.review_manager:
+            return {"ok": False, "error": "审核队列未初始化"}
+        item = self.review_manager.get_item(review_id)
+        if not item:
+            return {"ok": False, "error": "未找到对应的审核条目"}
+
+        lu = item.get("lineup") or {}
+        plan = item.get("camera_plan") or {}
+        cands = plan.get("candidates") or []
+        chosen_cam = camera_id
+        if not chosen_cam and cands:
+            # Automatically pick the next candidate after current selected_cam_id
+            cur_id = item.get("selected_cam_id", "")
+            cur_idx = next((i for i, c in enumerate(cands) if c.get("id") == cur_id), -1)
+            next_idx = (cur_idx + 1) % len(cands)
+            chosen_cam = cands[next_idx]["id"]
+
+        throw_tick = int(lu.get("tick", item.get("start_tick", 0)))
+        det_tick = int(lu.get("det_tick", throw_tick + 115))
+        dur_sec = max(4.2, min(8.5, (det_tick - throw_tick) / 64.0 + 3.0))
+        clip = {
+            "label": item.get("label", "道具重录"),
+            "slug": f"rerecord_{review_id}",
+            "banner": item.get("banner", item.get("label", "道具重录")),
+            "round_num": int(item.get("round_num", 1)),
+            "start_tick": max(0, throw_tick - 96),
+            "duration_sec": dur_sec,
+            "player_name": lu.get("thrower", ""),
+            "player_steamid": lu.get("steamid", ""),
+            "lineup": lu,
+            "camera_id": chosen_cam,
+            "replace_id": review_id,
+        }
+        mode = record_mode or item.get("record_mode") or "hlae_3p"
+        return self.start_batch(
+            map_name=str(item.get("map_name", "de_mirage")),
+            round_num=int(item.get("round_num", 1)),
+            clips_spec=[clip],
+            record_mode=mode,
+            demo_id=str(item.get("demo_id", "")),
+            demo_filepath=str(item.get("demo_filepath", "")),
+            fps=60,
+            timescale=float(item.get("timescale", 1.0)),
+        )
 
     def _concat_clips(self, ffmpeg: str, out_dir: Path, map_name: str, round_num: int, recorded_files: List[Path]) -> str:
         if not recorded_files:
@@ -303,6 +390,7 @@ class FFmpegBatchRecorder:
         window_title: str,
         fps: int,
         timescale: float,
+        record_mode: str = "radar2d",
     ):
         import json
         import math
@@ -532,6 +620,7 @@ class FFmpegBatchRecorder:
         window_title: str,
         fps: int,
         timescale: float,
+        record_mode: str = "cs2",
     ):
         recorded_files: List[Path] = []
         try:
@@ -668,6 +757,591 @@ class FFmpegBatchRecorder:
                 self._status["done"] = True
                 self._status["merged_video"] = merged_path
                 self._status["current_label"] = "CS2 第一视角批量录制完成！" if recorded_files else "已停止"
+        except Exception as e:
+            with self._lock:
+                self._status["running"] = False
+                self._status["error"] = str(e)
+                self._status["current_label"] = "录制中断"
+
+    def _capture_gdigrab(
+        self,
+        ffmpeg: str,
+        enc_args: List[str],
+        font_part: str,
+        window_title: str,
+        fps: int,
+        record_dur: float,
+        banner_text: str,
+        out_file: Path,
+    ) -> bool:
+        import unicodedata
+        clean_banner = unicodedata.normalize("NFKD", banner_text)
+        clean_banner = clean_banner.replace(":", " ").replace("'", "").replace("%", "")
+        vf = (
+            f"scale=trunc(iw/2)*2:trunc(ih/2)*2,"
+            f"drawbox=x=0:y=0:w=iw:h=58:color=black@0.68:t=fill,"
+            f"drawtext={font_part}text='{clean_banner}':fontcolor=white:fontsize=28:x=24:y=15"
+        )
+        input_target = f"title={window_title}" if window_title else "desktop"
+        cmd = [
+            ffmpeg, "-y",
+            "-f", "gdigrab",
+            "-draw_mouse", "0",
+            "-framerate", str(fps),
+            "-i", input_target,
+            "-t", f"{record_dur:.2f}",
+            "-vf", vf,
+            *enc_args,
+            "-movflags", "+faststart",
+            str(out_file),
+        ]
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=int(record_dur) + 25)
+        if proc.returncode != 0 and input_target != "desktop":
+            cmd[cmd.index(input_target)] = "desktop"
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=int(record_dur) + 25)
+        return out_file.exists() and out_file.stat().st_size > 1000
+
+    def _drive_native_campath(
+        self,
+        keyframes: List[Dict[str, Any]],
+        clip_start_tick: int,
+        timescale: float,
+        stop_event: threading.Event,
+    ):
+        """
+        Zero-HLAE native CS2 third-person smooth camera driver.
+        Interpolates (x, y, z, pitch, yaw) with smoothstep easing across keyframes at ~18Hz
+        and sends `spec_goto` over netcon so the camera tracks the grenade throw & landing smoothly.
+        """
+        if not keyframes:
+            return
+
+        def lerp_angle(a: float, b: float, u: float) -> float:
+            diff = (((b - a) % 360.0) + 540.0) % 360.0 - 180.0
+            return a + diff * u
+
+        t0_wall = time.monotonic()
+        end_tick = keyframes[-1]["tick"]
+        hz_interval = 1.0 / 18.0
+
+        while not stop_event.is_set():
+            elapsed = time.monotonic() - t0_wall
+            cur_tick = clip_start_tick + elapsed * 64.0 * timescale
+            if cur_tick <= keyframes[0]["tick"]:
+                kf = keyframes[0]
+                cx, cy, cz, cp, cyaw = kf["x"], kf["y"], kf["z"], kf["pitch"], kf["yaw"]
+            elif cur_tick >= end_tick:
+                kf = keyframes[-1]
+                cx, cy, cz, cp, cyaw = kf["x"], kf["y"], kf["z"], kf["pitch"], kf["yaw"]
+            else:
+                k0 = keyframes[0]
+                k1 = keyframes[-1]
+                for i in range(len(keyframes) - 1):
+                    if keyframes[i]["tick"] <= cur_tick <= keyframes[i + 1]["tick"]:
+                        k0 = keyframes[i]
+                        k1 = keyframes[i + 1]
+                        break
+                span = max(1.0, float(k1["tick"] - k0["tick"]))
+                u = max(0.0, min(1.0, (cur_tick - k0["tick"]) / span))
+                # Smoothstep ease for cinematic pan without robotic jerk
+                su = u * u * (3.0 - 2.0 * u)
+                cx = k0["x"] + (k1["x"] - k0["x"]) * su
+                cy = k0["y"] + (k1["y"] - k0["y"]) * su
+                cz = k0["z"] + (k1["z"] - k0["z"]) * su
+                cp = k0["pitch"] + (k1["pitch"] - k0["pitch"]) * su
+                cyaw = lerp_angle(k0["yaw"], k1["yaw"], su)
+
+            self.bridge.send_command(
+                f"spec_goto {cx:.2f} {cy:.2f} {cz:.2f} {cp:.2f} {cyaw:.2f}",
+                force=True,
+            )
+            if cur_tick > end_tick + 32:
+                break
+            time.sleep(hz_interval)
+
+    def _run_third_person_worker(
+        self,
+        ffmpeg: str,
+        out_dir: Path,
+        map_name: str,
+        round_num: int,
+        clips_spec: List[Dict[str, Any]],
+        demo_id: str,
+        demo_filepath: str,
+        window_title: str,
+        fps: int,
+        timescale: float,
+        record_mode: str = "hlae_3p",
+    ):
+        recorded_files: List[Path] = []
+        try:
+            # 0. Auto-backup player's native CS2 CFG + sync recording CFG + install GSI
+            if self.cfg_manager is not None:
+                with self._lock:
+                    self._status["current_label"] = "正在备份原生 CFG 并检查 HLAE 环境..."
+                self.cfg_manager.backup_player_cfg(force=False)
+                self.cfg_manager.save_recording_cfg(self.cfg_manager.get_recording_cfg(), sync_to_cs2=True)
+                self.cfg_manager.write_recording_state("recording", "第三人称道具录制中，玩家原生配置已自动备份")
+            try:
+                self.bridge.install_gsi_cfg()
+            except Exception:
+                pass
+
+            hlae_info = self.bridge.find_hlae()
+            use_hlae = bool(hlae_info.get("found") and hlae_info.get("hook_dll"))
+
+            # 1. Connect netcon or auto-launch CS2 (via HLAE if available, else native CS2)
+            conn_res = self.bridge.connect_netcon()
+            auto_launched = False
+            if not conn_res.get("netcon_connected"):
+                if self.bridge.is_cs2_running():
+                    raise RuntimeError(
+                        "检测到 CS2 正在运行但未开启 -netconport 2121。请关闭当前 CS2 后重试，程序将自动拉起录制环境。"
+                    )
+                with self._lock:
+                    self._status["current_label"] = (
+                        "正在通过 HLAE 启动 CS2（支持 mirv_campath 第三人称）..."
+                        if use_hlae
+                        else "未检测到 HLAE.exe，正在自动启动原生 CS2 自由机位追踪模式..."
+                    )
+                lres = self.bridge.launch_cs2_via_hlae() if use_hlae else self.bridge.launch_cs2_with_netcon()
+                if not lres.get("ok"):
+                    raise RuntimeError(lres.get("error", "无法自动启动 CS2"))
+                auto_launched = True
+                for sec in range(1, 80):
+                    with self._lock:
+                        if self._stop_flag:
+                            return
+                        self._status["current_label"] = f"正在等待 CS2 启动就绪 ({sec}s)..."
+                    time.sleep(1.0)
+                    if self.bridge.connect_netcon().get("netcon_connected"):
+                        break
+                else:
+                    raise RuntimeError("等待 CS2 启动超时，请确认 Steam 已登录且 CS2 可正常启动")
+
+            # 2. Load demo if auto-launched
+            if demo_filepath and auto_launched:
+                with self._lock:
+                    self._status["current_label"] = "CS2 已就绪，正在载入 Demo..."
+                staged = self.bridge.stage_demo_for_playdemo(demo_filepath)
+                self.bridge.send_commands(
+                    ["exec cs2_scout_record", f'playdemo "{staged}"'],
+                    force=True,
+                )
+                for sec in range(1, 15):
+                    with self._lock:
+                        if self._stop_flag:
+                            return
+                        self._status["current_label"] = f"正在等待 CS2 加载地图与 Demo ({sec}/14s)..."
+                    time.sleep(1.0)
+                self.bridge.send_command("exec cs2_scout_record", force=True)
+            else:
+                self.bridge.send_command("exec cs2_scout_record", force=True)
+
+            enc_args = pick_video_encoder(ffmpeg)
+            font_opt = find_cjk_fontfile()
+            font_part = f"fontfile='{font_opt}':" if font_opt else ""
+            is_dual = record_mode == "dual_1p_3p"
+
+            for idx, clip in enumerate(clips_spec, start=1):
+                with self._lock:
+                    if self._stop_flag:
+                        break
+                    self._status["current"] = idx
+                    self._status["current_label"] = f"正在计算避墙机位: {clip.get('label', f'#{idx}')}"
+
+                lu = clip.get("lineup") or {}
+                clip_round = int(clip.get("round_num", round_num))
+                player_name = str(clip.get("player_name", lu.get("thrower", ""))).replace('"', "")
+                player_steamid = str(clip.get("player_steamid", lu.get("steamid", "")))
+                safe_slug = "".join(c if c.isalnum() or c in ("_", "-") else "_" for c in clip.get("slug", f"clip_{idx}"))
+                banner_base = clip.get("banner", f"#{idx} {clip.get('label', player_name)}")
+
+                # Step A: Plan wall-occlusion-free third-person camera
+                plan = self.camera_planner.plan_cameras(map_name, lu) if (self.camera_planner and lu) else None
+                selected_cam = None
+                if plan and plan.get("candidates"):
+                    req_cam_id = str(clip.get("camera_id", ""))
+                    if req_cam_id:
+                        selected_cam = next((c for c in plan["candidates"] if c["id"] == req_cam_id), None)
+                    if not selected_cam:
+                        selected_cam = plan["candidates"][0]
+
+                xml_path = ""
+                cfg_path = ""
+                keyframes = selected_cam["keyframes"] if selected_cam else []
+                if self.camera_planner and keyframes:
+                    xml_file = out_dir / f"{idx:02d}_{safe_slug}_campath.xml"
+                    xml_file.write_text(self.camera_planner.export_hlae_campath_xml(keyframes), encoding="utf-8")
+                    xml_path = str(xml_file)
+                    cfg_file = out_dir / f"{idx:02d}_{safe_slug}_hlae.cfg"
+                    cfg_file.write_text(self.camera_planner.export_hlae_script_cfg(xml_path, keyframes), encoding="utf-8")
+                    cfg_path = str(cfg_file)
+
+                throw_tick = int(lu.get("tick", clip.get("start_tick", 0)))
+                det_tick = int(lu.get("det_tick", throw_tick + 115))
+                if det_tick <= throw_tick + 16:
+                    det_tick = throw_tick + 115
+
+                segment_files: List[Path] = []
+
+                # Step B (Optional for dual_1p_3p): Capture 1st-person aim & throw setup first
+                if is_dual:
+                    with self._lock:
+                        self._status["current_label"] = f"[{idx}/{len(clips_spec)}] 录制 1P 瞄点: {clip.get('label', '')}"
+                    p1_start = max(0, throw_tick - int(64 * 2.0))
+                    p1_seek = max(0, p1_start - int(64 * 1.1 * timescale))
+                    self.bridge.send_commands(
+                        [
+                            "mirv_campath enable 0" if use_hlae else "spec_autodirector 0",
+                            f"demo_gototick {p1_seek}",
+                            f"demo_timescale {timescale:.2f}",
+                            "demo_resume",
+                        ],
+                        force=True,
+                    )
+                    time.sleep(0.95)
+                    self.bridge.switch_to_first_person(steamid=player_steamid, player_name=player_name, force=True)
+                    time.sleep(0.15)
+                    p1_file = out_dir / f"{idx:02d}_{safe_slug}_1p.mp4"
+                    p1_dur = max(2.2, 3.0 / max(0.25, timescale))
+                    if self._capture_gdigrab(
+                        ffmpeg, enc_args, font_part, window_title, fps, p1_dur,
+                        f"[1P 瞄点] {banner_base}", p1_file,
+                    ):
+                        segment_files.append(p1_file)
+
+                # Step C: Capture 3rd-person wall-free tracking view
+                cam_label = selected_cam["label"] if selected_cam else "自由视角"
+                cam_score = selected_cam["score"] if selected_cam else 0.0
+                with self._lock:
+                    self._status["current_label"] = (
+                        f"[{idx}/{len(clips_spec)}] 录制 3P ({cam_label} · 避墙{cam_score:.0f}分): {clip.get('label', '')}"
+                    )
+
+                kf_start_tick = keyframes[0]["tick"] if keyframes else max(0, throw_tick - 96)
+                kf_end_tick = keyframes[-1]["tick"] if keyframes else (det_tick + 96)
+                rec_game_sec = max(3.2, min(9.5, (kf_end_tick - kf_start_tick) / 64.0))
+                rec_wall_dur = max(2.4, rec_game_sec / max(0.25, timescale))
+                seek_tick = max(0, kf_start_tick - int(64 * 1.0 * timescale))
+
+                setup_cmds = [
+                    "spec_autodirector 0",
+                    "spec_overview_mode 0",
+                    "spec_mode 1",
+                    f"demo_gototick {seek_tick}",
+                    f"demo_timescale {timescale:.2f}",
+                    "demo_resume",
+                ]
+                self.bridge.send_commands(setup_cmds, force=True)
+                time.sleep(0.95)
+
+                driver_stop = threading.Event()
+                driver_thread = None
+
+                if use_hlae and xml_path:
+                    posix_xml = xml_path.replace("\\", "/")
+                    hlae_cmds = [
+                        "spec_mode 1",
+                        "mirv_campath clear",
+                        f'mirv_campath load "{posix_xml}"',
+                        "mirv_campath enable 1",
+                    ]
+                    if keyframes:
+                        k0 = keyframes[0]
+                        hlae_cmds.append(f"spec_goto {k0['x']:.2f} {k0['y']:.2f} {k0['z']:.2f} {k0['pitch']:.2f} {k0['yaw']:.2f}")
+                    self.bridge.send_commands(hlae_cmds, force=True)
+                elif keyframes:
+                    k0 = keyframes[0]
+                    self.bridge.send_commands(
+                        ["spec_mode 1", f"spec_goto {k0['x']:.2f} {k0['y']:.2f} {k0['z']:.2f} {k0['pitch']:.2f} {k0['yaw']:.2f}"],
+                        force=True,
+                    )
+                    driver_thread = threading.Thread(
+                        target=self._drive_native_campath,
+                        args=(keyframes, kf_start_tick, timescale, driver_stop),
+                        daemon=True,
+                    )
+                    driver_thread.start()
+
+                p3_file = out_dir / (f"{idx:02d}_{safe_slug}_3p.mp4" if is_dual else f"{idx:02d}_{safe_slug}.mp4")
+                p3_banner = f"[3P {cam_label}] {banner_base}"
+                ok_3p = self._capture_gdigrab(
+                    ffmpeg, enc_args, font_part, window_title, fps, rec_wall_dur,
+                    p3_banner, p3_file,
+                )
+
+                driver_stop.set()
+                if driver_thread:
+                    driver_thread.join(timeout=1.5)
+                if use_hlae:
+                    self.bridge.send_command("mirv_campath enable 0", force=True)
+
+                if ok_3p:
+                    segment_files.append(p3_file)
+
+                # Step D: Merge 1P+3P if dual mode
+                final_clip = None
+                if is_dual and len(segment_files) == 2:
+                    merged_dual = out_dir / f"{idx:02d}_{safe_slug}_dual.mp4"
+                    c_txt = out_dir / f"{idx:02d}_{safe_slug}_dual_concat.txt"
+                    c_txt.write_text(
+                        "\n".join(f"file '{str(p.resolve()).replace(chr(92), '/')}'" for p in segment_files),
+                        encoding="utf-8",
+                    )
+                    mproc = subprocess.run(
+                        [ffmpeg, "-y", "-f", "concat", "-safe", "0", "-i", str(c_txt), "-c", "copy", "-movflags", "+faststart", str(merged_dual)],
+                        capture_output=True, text=True, timeout=45,
+                    )
+                    final_clip = merged_dual if (mproc.returncode == 0 and merged_dual.exists()) else segment_files[-1]
+                elif segment_files:
+                    final_clip = segment_files[-1]
+
+                if final_clip and final_clip.exists():
+                    recorded_files.append(final_clip)
+                    with self._lock:
+                        self._status["clips"].append(str(final_clip))
+
+                    # Push into Human Review Queue for approval / camera swap!
+                    if self.review_manager is not None:
+                        rev_item = self.review_manager.add_or_update_item(
+                            {
+                                "label": clip.get("label", f"R{clip_round} 道具 #{idx}"),
+                                "banner": banner_base,
+                                "map_name": map_name,
+                                "round_num": clip_round,
+                                "demo_id": demo_id,
+                                "demo_filepath": demo_filepath,
+                                "record_mode": record_mode,
+                                "timescale": timescale,
+                                "video_path": str(final_clip),
+                                "hlae_used": use_hlae,
+                                "hlae_xml_path": xml_path,
+                                "hlae_cfg_path": cfg_path,
+                                "selected_cam_id": selected_cam["id"] if selected_cam else "",
+                                "selected_cam_label": cam_label,
+                                "cam_score": cam_score,
+                                "occluded": bool(selected_cam["occluded"]) if selected_cam else False,
+                                "needs_human_review": bool(plan["needs_human_review"]) if plan else True,
+                                "camera_plan": plan,
+                                "lineup": lu,
+                            },
+                            replace_id=clip.get("replace_id") or None,
+                        )
+                        with self._lock:
+                            self._status["review_ids"].append(rev_item["id"])
+
+            merged_path = self._concat_clips(ffmpeg, out_dir, map_name, round_num, recorded_files)
+            with self._lock:
+                self._status["running"] = False
+                self._status["done"] = True
+                self._status["merged_video"] = merged_path
+                self._status["current_label"] = (
+                    f"第三人称录制完成（{len(recorded_files)} 个片段已进入审核队列）！"
+                    if recorded_files else "已停止"
+                )
+        except Exception as e:
+            with self._lock:
+                self._status["running"] = False
+                self._status["error"] = str(e)
+                self._status["current_label"] = "录制中断"
+
+    def _run_preview3p_worker(
+        self,
+        ffmpeg: str,
+        out_dir: Path,
+        map_name: str,
+        round_num: int,
+        clips_spec: List[Dict[str, Any]],
+        demo_id: str,
+        demo_filepath: str,
+        window_title: str,
+        fps: int,
+        timescale: float,
+        record_mode: str = "preview_3p",
+    ):
+        """
+        Fast offline 3P camera & wall-occlusion preview video renderer (no CS2 window required).
+        Renders the throw trajectory + selected 3P camera position + LOS wall-occlusion rays onto
+        the map radar into an MP4 and pushes it directly into the Human Review Queue.
+        """
+        import json
+        import math
+        from PIL import Image, ImageDraw, ImageFont
+
+        recorded_files: List[Path] = []
+        try:
+            map_meta_all = json.loads((self.static_dir / "maps" / "map-data.json").read_text(encoding="utf-8"))
+            map_cfg = map_meta_all.get(map_name)
+            if not map_cfg:
+                raise RuntimeError(f"地图 {map_name} 缺少坐标标定")
+
+            W, H = 1280, 720
+            RSIZE = 620
+            RX0 = 40
+            RY0 = 64
+            fps = 24
+            radar_png = self.static_dir / "maps" / f"{map_name}.png"
+            radar_img = Image.open(radar_png).convert("RGBA").resize((RSIZE, RSIZE), Image.Resampling.LANCZOS) if radar_png.exists() else None
+
+            try:
+                font_lg = ImageFont.truetype(r"C:\Windows\Fonts\msyhbd.ttc", 20)
+                font_md = ImageFont.truetype(r"C:\Windows\Fonts\msyhbd.ttc", 15)
+                font_sm = ImageFont.truetype(r"C:\Windows\Fonts\msyh.ttc", 13)
+            except Exception:
+                font_lg = font_md = font_sm = ImageFont.load_default()
+
+            def w2s(wx, wy):
+                rx = (wx - map_cfg["pos_x"]) / map_cfg["scale"]
+                ry = (map_cfg["pos_y"] - wy) / map_cfg["scale"]
+                return RX0 + (rx / 1024.0) * RSIZE, RY0 + (ry / 1024.0) * RSIZE
+
+            enc_args = pick_video_encoder(ffmpeg)
+
+            for idx, clip in enumerate(clips_spec, start=1):
+                with self._lock:
+                    if self._stop_flag:
+                        break
+                    self._status["current"] = idx
+                    self._status["current_label"] = f"正在渲染避墙机位预览: {clip.get('label', f'#{idx}')}"
+
+                lu = clip.get("lineup") or {}
+                clip_round = int(clip.get("round_num", round_num))
+                plan = self.camera_planner.plan_cameras(map_name, lu) if (self.camera_planner and lu) else None
+                selected_cam = None
+                if plan and plan.get("candidates"):
+                    req_cam_id = str(clip.get("camera_id", ""))
+                    if req_cam_id:
+                        selected_cam = next((c for c in plan["candidates"] if c["id"] == req_cam_id), None)
+                    if not selected_cam:
+                        selected_cam = plan["candidates"][0]
+
+                safe_slug = "".join(c if c.isalnum() or c in ("_", "-") else "_" for c in clip.get("slug", f"preview_{idx}"))
+                out_file = out_dir / f"{idx:02d}_{safe_slug}_3p_preview.mp4"
+                xml_path = ""
+                cfg_path = ""
+                keyframes = selected_cam["keyframes"] if selected_cam else []
+                if self.camera_planner and keyframes:
+                    xml_file = out_dir / f"{idx:02d}_{safe_slug}_campath.xml"
+                    xml_file.write_text(self.camera_planner.export_hlae_campath_xml(keyframes), encoding="utf-8")
+                    xml_path = str(xml_file)
+                    cfg_file = out_dir / f"{idx:02d}_{safe_slug}_hlae.cfg"
+                    cfg_file.write_text(self.camera_planner.export_hlae_script_cfg(xml_path, keyframes), encoding="utf-8")
+                    cfg_path = str(cfg_file)
+
+                traj = self.camera_planner._get_trajectory(lu) if self.camera_planner else []
+                total_f = fps * 3
+
+                proc = subprocess.Popen(
+                    [
+                        ffmpeg, "-y",
+                        "-f", "rawvideo", "-vcodec", "rawvideo",
+                        "-s", f"{W}x{H}", "-pix_fmt", "rgb24", "-r", str(fps),
+                        "-i", "-",
+                        *enc_args,
+                        "-movflags", "+faststart",
+                        str(out_file),
+                    ],
+                    stdin=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                )
+
+                for fi in range(total_f):
+                    u = fi / max(1, total_f - 1)
+                    canvas = Image.new("RGBA", (W, H), (11, 18, 32, 255))
+                    if radar_img:
+                        canvas.paste(radar_img, (RX0, RY0), radar_img)
+                    draw = ImageDraw.Draw(canvas, "RGBA")
+
+                    # Header bar
+                    draw.rectangle([0, 0, W, 52], fill=(15, 23, 42, 245))
+                    cam_lbl = selected_cam["label"] if selected_cam else "默认机位"
+                    cam_sc = selected_cam["score"] if selected_cam else 0.0
+                    draw.text((20, 14), f"[3P 避墙机位预览] {clip.get('label', '')}  |  {cam_lbl} ({cam_sc:.0f}分)", fill=(248, 250, 252, 255), font=font_lg)
+
+                    # Right telemetry panel
+                    px_panel = RX0 + RSIZE + 34
+                    draw.rounded_rectangle([px_panel, RY0, W - 30, RY0 + RSIZE], radius=12, fill=(18, 28, 48, 255), outline=(51, 65, 85, 255), width=1)
+                    draw.text((px_panel + 20, RY0 + 20), f"地图: {map_name}   回合: R{clip_round}", fill=(226, 232, 240, 255), font=font_md)
+                    draw.text((px_panel + 20, RY0 + 52), f"道具: {lu.get('kind_cn', '')} ({lu.get('style', '站投')}) · {lu.get('thrower', '')}", fill=(251, 191, 36, 255), font=font_md)
+                    if selected_cam:
+                        occ_txt = "存在遮挡风险（建议换机位）" if selected_cam["occluded"] else "视线无遮挡（安全机位）"
+                        occ_col = (248, 113, 113, 255) if selected_cam["occluded"] else (74, 222, 128, 255)
+                        draw.text((px_panel + 20, RY0 + 96), f"当前机位: {cam_lbl}", fill=(248, 250, 252, 255), font=font_md)
+                        draw.text((px_panel + 20, RY0 + 126), f"避墙评分: {cam_sc:.1f} / 100  |  离墙净空: {selected_cam['clearance_u']:.0f}u", fill=(148, 163, 184, 255), font=font_sm)
+                        draw.text((px_panel + 20, RY0 + 154), occ_txt, fill=occ_col, font=font_md)
+                        draw.text((px_panel + 20, RY0 + 196), f"HLAE XML: {'已生成' if xml_path else '无'}", fill=(148, 163, 184, 255), font=font_sm)
+                        draw.text((px_panel + 20, RY0 + 224), f"投掷坐标: ({lu.get('x', 0):.0f}, {lu.get('y', 0):.0f}, {lu.get('z', 0):.0f})", fill=(148, 163, 184, 255), font=font_sm)
+                        draw.text((px_panel + 20, RY0 + 250), f"瞄点角度: Pitch {lu.get('pitch', 0):.2f} / Yaw {lu.get('yaw', 0):.2f}", fill=(148, 163, 184, 255), font=font_sm)
+
+                    # Draw trajectory on radar
+                    if len(traj) >= 2:
+                        pts = [w2s(pt[1], pt[2]) for pt in traj]
+                        draw.line(pts, fill=(250, 204, 21, 210), width=3)
+                        # Animated grenade marker
+                        gi = min(len(pts) - 1, int(u * (len(pts) - 1)))
+                        gx, gy = pts[gi]
+                        draw.ellipse([gx - 7, gy - 7, gx + 7, gy + 7], fill=(254, 240, 138, 255), outline=(255, 255, 255, 255), width=2)
+                        ex, ey = pts[-1]
+                        draw.ellipse([ex - 16, ey - 16, ex + 16, ey + 16], fill=(226, 232, 240, 110), outline=(255, 255, 255, 220), width=2)
+
+                    # Draw thrower, camera & LOS rays
+                    if plan and selected_cam:
+                        tx, ty = w2s(plan["thrower_pos"][0], plan["thrower_pos"][1])
+                        mx, my = w2s(plan["mid_pos"][0], plan["mid_pos"][1])
+                        ex, ey = w2s(plan["end_pos"][0], plan["end_pos"][1])
+                        cx, cy = w2s(selected_cam["cam_pos"][0], selected_cam["cam_pos"][1])
+                        rays = selected_cam.get("rays", {})
+                        for r_key, tgt_pt in (("thrower", (tx, ty)), ("mid", (mx, my)), ("end", (ex, ey))):
+                            ok_r = rays.get(r_key, {}).get("clear", True)
+                            rcol = (74, 222, 128, 210) if ok_r else (248, 113, 113, 220)
+                            draw.line([(cx, cy), tgt_pt], fill=rcol, width=2)
+                        draw.ellipse([tx - 7, ty - 7, tx + 7, ty + 7], fill=(59, 130, 246, 255), outline=(255, 255, 255, 255), width=2)
+                        draw.polygon([(cx, cy - 9), (cx + 9, cy), (cx, cy + 9), (cx - 9, cy)], fill=(16, 185, 129, 255), outline=(255, 255, 255, 255))
+
+                    proc.stdin.write(canvas.convert("RGB").tobytes())
+
+                proc.stdin.close()
+                proc.wait()
+
+                if out_file.exists() and out_file.stat().st_size > 1000:
+                    recorded_files.append(out_file)
+                    with self._lock:
+                        self._status["clips"].append(str(out_file))
+                    if self.review_manager is not None:
+                        rev_item = self.review_manager.add_or_update_item(
+                            {
+                                "label": clip.get("label", f"R{clip_round} 道具 #{idx}"),
+                                "banner": clip.get("banner", clip.get("label", "")),
+                                "map_name": map_name,
+                                "round_num": clip_round,
+                                "demo_id": demo_id,
+                                "demo_filepath": demo_filepath,
+                                "record_mode": "preview_3p",
+                                "timescale": timescale,
+                                "video_path": str(out_file),
+                                "hlae_used": False,
+                                "hlae_xml_path": xml_path,
+                                "hlae_cfg_path": cfg_path,
+                                "selected_cam_id": selected_cam["id"] if selected_cam else "",
+                                "selected_cam_label": selected_cam["label"] if selected_cam else "",
+                                "cam_score": selected_cam["score"] if selected_cam else 0.0,
+                                "occluded": bool(selected_cam["occluded"]) if selected_cam else False,
+                                "needs_human_review": bool(plan["needs_human_review"]) if plan else True,
+                                "camera_plan": plan,
+                                "lineup": lu,
+                            },
+                            replace_id=clip.get("replace_id") or None,
+                        )
+                        with self._lock:
+                            self._status["review_ids"].append(rev_item["id"])
+
+            merged_path = self._concat_clips(ffmpeg, out_dir, map_name, round_num, recorded_files)
+            with self._lock:
+                self._status["running"] = False
+                self._status["done"] = True
+                self._status["merged_video"] = merged_path
+                self._status["current_label"] = "避墙机位预览已生成并推送至审核队列！" if recorded_files else "已停止"
         except Exception as e:
             with self._lock:
                 self._status["running"] = False

@@ -15,17 +15,42 @@ STATIC_DIR = BASE_DIR / "static"
 CACHE_DIR = BASE_DIR / "cache"
 UPLOAD_DIR = BASE_DIR / "uploads"
 EXPORTS_DIR = BASE_DIR / "exports"
+DATA_DIR = BASE_DIR / "data"
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from camera_planner import ThirdPersonCameraPlanner
 from config_manager import CS2ConfigManager
 from cs2_bridge import CS2SyncBridge
 from demo_service import parse_demo_file, scan_local_demos
+from dojo_manager import DojoPracticeManager
+from review_manager import ReviewQueueManager
 from tactic_exporter import FFmpegBatchRecorder, generate_practice_cfg
 
 HTTP_PORT = int(os.environ.get("CS2_SCOUT_PORT", "18765"))
 BRIDGE = CS2SyncBridge(netcon_port=2121, http_port=HTTP_PORT)
 CFG_MGR = CS2ConfigManager(BASE_DIR, BRIDGE)
-RECORDER = FFmpegBatchRecorder(BRIDGE, EXPORTS_DIR, STATIC_DIR, CACHE_DIR, cfg_manager=CFG_MGR)
+CAM_PLANNER = ThirdPersonCameraPlanner(STATIC_DIR)
+REVIEW_MGR = ReviewQueueManager(DATA_DIR)
+DOJO = DojoPracticeManager(DATA_DIR, BRIDGE, cfg_manager=CFG_MGR)
+RECORDER = FFmpegBatchRecorder(
+    BRIDGE,
+    EXPORTS_DIR,
+    STATIC_DIR,
+    CACHE_DIR,
+    cfg_manager=CFG_MGR,
+    camera_planner=CAM_PLANNER,
+    review_manager=REVIEW_MGR,
+)
+
+# Load saved custom HLAE path if present
+_HLAE_CFG_FILE = DATA_DIR / "hlae_config.json"
+if _HLAE_CFG_FILE.is_file():
+    try:
+        _hc = json.loads(_HLAE_CFG_FILE.read_text(encoding="utf-8"))
+        if _hc.get("path"):
+            BRIDGE.set_hlae_path(_hc["path"])
+    except Exception:
+        pass
 
 
 class ScoutHandler(BaseHTTPRequestHandler):
@@ -52,6 +77,54 @@ class ScoutHandler(BaseHTTPRequestHandler):
             return {}
         raw = self.rfile.read(length)
         return json.loads(raw.decode("utf-8"))
+
+    def _serve_video_file(self, video_path: Path):
+        if not video_path.exists() or not video_path.is_file():
+            self.send_error(HTTPStatus.NOT_FOUND, "Video Not Found")
+            return
+        file_size = video_path.stat().st_size
+        range_hdr = self.headers.get("Range")
+        start = 0
+        end = file_size - 1
+        status = 200
+        if range_hdr and range_hdr.startswith("bytes="):
+            try:
+                spec = range_hdr.replace("bytes=", "").split(",")[0].strip()
+                s_str, e_str = spec.split("-", 1)
+                if s_str:
+                    start = int(s_str)
+                if e_str:
+                    end = min(file_size - 1, int(e_str))
+                if start >= file_size:
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{file_size}")
+                    self.end_headers()
+                    return
+                status = 206
+            except Exception:
+                start, end, status = 0, file_size - 1, 200
+
+        length = end - start + 1
+        self.send_response(status)
+        self.send_header("Content-Type", "video/mp4")
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(length))
+        if status == 206:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        try:
+            with video_path.open("rb") as f:
+                f.seek(start)
+                remaining = length
+                while remaining > 0:
+                    chunk = f.read(min(remaining, 256 * 1024))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remaining -= len(chunk)
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
 
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
@@ -84,6 +157,50 @@ class ScoutHandler(BaseHTTPRequestHandler):
 
         if path == "/api/cfg/status":
             self._send_json(CFG_MGR.get_status())
+            return
+
+        if path == "/api/hlae/config":
+            info = BRIDGE.find_hlae()
+            info["custom_path"] = getattr(BRIDGE, "_custom_hlae_path", "")
+            self._send_json(info)
+            return
+
+        if path == "/api/review/list":
+            st_filter = qs.get("status", ["all"])[0]
+            all_items = REVIEW_MGR.list_items("all")
+            pending_cnt = sum(1 for x in all_items if x.get("status") == "pending")
+            filtered = all_items if st_filter == "all" else [x for x in all_items if x.get("status") == st_filter]
+            self._send_json({"items": filtered, "pending_count": pending_cnt, "total_count": len(all_items)})
+            return
+
+        if path.startswith("/api/review/video/"):
+            item_id = path.split("/api/review/video/", 1)[1].strip("/")
+            item = REVIEW_MGR.get_item(item_id)
+            if not item or not item.get("video_path"):
+                self.send_error(HTTPStatus.NOT_FOUND, "Video Not Found")
+                return
+            self._serve_video_file(Path(item["video_path"]))
+            return
+
+        if path.startswith("/api/dojo/video/"):
+            uid = path.split("/api/dojo/video/", 1)[1].strip("/")
+            u = DOJO.library.get_item(uid)
+            if not u or not u.get("video_path"):
+                self.send_error(HTTPStatus.NOT_FOUND, "Video Not Found")
+                return
+            self._serve_video_file(Path(u["video_path"]))
+            return
+
+        if path == "/api/dojo/library":
+            map_f = qs.get("map", ["ALL"])[0]
+            all_lib = DOJO.library.list_items("ALL")
+            maps = sorted({x.get("map_name", "") for x in all_lib if x.get("map_name")})
+            items = all_lib if map_f == "ALL" else [x for x in all_lib if x.get("map_name") == map_f]
+            self._send_json({"items": items, "maps": maps, "total": len(all_lib)})
+            return
+
+        if path == "/api/dojo/session":
+            self._send_json(DOJO.get_session())
             return
 
         if path == "/api/events":
@@ -313,6 +430,146 @@ class ScoutHandler(BaseHTTPRequestHandler):
                     sync_to_cs2=bool(body.get("sync_to_cs2", True)),
                 )
                 self._send_json(res)
+            except Exception as e:
+                self._send_json({"ok": False, "error": str(e)}, status=400)
+            return
+
+        if path == "/api/camera/plan":
+            try:
+                body = self._read_json_body()
+                map_name = str(body.get("map_name", "de_mirage"))
+                lineup = body.get("lineup") or {}
+                plan = CAM_PLANNER.plan_cameras(map_name, lineup)
+                best = plan["candidates"][0] if plan.get("candidates") else None
+                xml_preview = CAM_PLANNER.export_hlae_campath_xml(best["keyframes"]) if best else ""
+                self._send_json({"ok": True, "plan": plan, "hlae_xml_preview": xml_preview})
+            except Exception as e:
+                self._send_json({"ok": False, "error": str(e)}, status=400)
+            return
+
+        if path == "/api/hlae/config":
+            try:
+                body = self._read_json_body()
+                hlae_path = str(body.get("path", "")).strip()
+                BRIDGE.set_hlae_path(hlae_path)
+                DATA_DIR.mkdir(parents=True, exist_ok=True)
+                _HLAE_CFG_FILE.write_text(json.dumps({"path": hlae_path}, ensure_ascii=False, indent=2), encoding="utf-8")
+                info = BRIDGE.find_hlae()
+                info["custom_path"] = hlae_path
+                self._send_json({"ok": True, **info})
+            except Exception as e:
+                self._send_json({"ok": False, "error": str(e)}, status=400)
+            return
+
+        if path == "/api/review/approve":
+            try:
+                body = self._read_json_body()
+                item_id = str(body.get("id", ""))
+                custom_name = str(body.get("name", "")).strip()
+                item = REVIEW_MGR.set_status(item_id, "approved", note=custom_name)
+                if not item:
+                    self._send_json({"ok": False, "error": "审核条目不存在"}, status=404)
+                    return
+                lu = item.get("lineup") or {}
+                util = DOJO.library.add_utility({
+                    "name": custom_name or item.get("label", ""),
+                    "map_name": item.get("map_name", "de_mirage"),
+                    "kind": lu.get("kind", "smoke"),
+                    "kind_cn": lu.get("kind_cn", ""),
+                    "team": lu.get("team", ""),
+                    "style": lu.get("style", "站投"),
+                    "thrower": lu.get("thrower", ""),
+                    "round_num": item.get("round_num", 1),
+                    "x": lu.get("x", 0.0),
+                    "y": lu.get("y", 0.0),
+                    "z": lu.get("z", 0.0),
+                    "pitch": lu.get("pitch", 0.0),
+                    "yaw": lu.get("yaw", 0.0),
+                    "det_x": lu.get("det_x"),
+                    "det_y": lu.get("det_y"),
+                    "det_z": lu.get("det_z"),
+                    "trajectory": lu.get("trajectory") or [],
+                    "video_path": item.get("video_path", ""),
+                    "review_id": item["id"],
+                })
+                self._send_json({"ok": True, "review_item": item, "utility": util})
+            except Exception as e:
+                self._send_json({"ok": False, "error": str(e)}, status=400)
+            return
+
+        if path == "/api/review/reject":
+            try:
+                body = self._read_json_body()
+                item_id = str(body.get("id", ""))
+                if body.get("remove"):
+                    ok = REVIEW_MGR.delete_item(item_id)
+                    self._send_json({"ok": ok})
+                else:
+                    item = REVIEW_MGR.set_status(item_id, "rejected")
+                    self._send_json({"ok": bool(item), "review_item": item})
+            except Exception as e:
+                self._send_json({"ok": False, "error": str(e)}, status=400)
+            return
+
+        if path == "/api/review/rerecord":
+            try:
+                body = self._read_json_body()
+                res = RECORDER.re_record_review_item(
+                    review_id=str(body.get("id", "")),
+                    camera_id=str(body.get("camera_id", "")),
+                    record_mode=str(body.get("record_mode", "")),
+                )
+                self._send_json(res, status=200 if res.get("ok") else 400)
+            except Exception as e:
+                self._send_json({"ok": False, "error": str(e)}, status=400)
+            return
+
+        if path == "/api/dojo/library/add":
+            try:
+                body = self._read_json_body()
+                util = DOJO.library.add_utility(body)
+                self._send_json({"ok": True, "utility": util})
+            except Exception as e:
+                self._send_json({"ok": False, "error": str(e)}, status=400)
+            return
+
+        if path == "/api/dojo/library/rename":
+            try:
+                body = self._read_json_body()
+                util = DOJO.library.rename_utility(str(body.get("id", "")), str(body.get("name", "")))
+                self._send_json({"ok": bool(util), "utility": util})
+            except Exception as e:
+                self._send_json({"ok": False, "error": str(e)}, status=400)
+            return
+
+        if path == "/api/dojo/library/delete":
+            try:
+                body = self._read_json_body()
+                ok = DOJO.library.delete_utility(str(body.get("id", "")))
+                self._send_json({"ok": ok})
+            except Exception as e:
+                self._send_json({"ok": False, "error": str(e)}, status=400)
+            return
+
+        if path == "/api/dojo/start":
+            try:
+                body = self._read_json_body()
+                res = DOJO.start_session(
+                    utility_ids=body.get("utility_ids") or [],
+                    guided_target=int(body.get("guided_target", 2)),
+                    mastery_target=int(body.get("mastery_target", 3)),
+                    auto_launch_cs2=bool(body.get("auto_launch_cs2", True)),
+                )
+                self._send_json(res, status=200 if res.get("ok") else 400)
+            except Exception as e:
+                self._send_json({"ok": False, "error": str(e)}, status=400)
+            return
+
+        if path == "/api/dojo/action":
+            try:
+                body = self._read_json_body()
+                res = DOJO.handle_action(str(body.get("action", "")))
+                self._send_json(res, status=200 if res.get("ok") else 400)
             except Exception as e:
                 self._send_json({"ok": False, "error": str(e)}, status=400)
             return
