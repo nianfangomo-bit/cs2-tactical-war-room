@@ -109,11 +109,13 @@ class UtilityLibraryStore:
         tmp.write_text(json.dumps(self._items, ensure_ascii=False, indent=2), encoding="utf-8")
         os.replace(tmp, self.db_path)
 
-    def list_items(self, map_filter: str = "ALL") -> List[Dict[str, Any]]:
+    def list_items(self, map_filter: str = "ALL", group_filter: str = "ALL") -> List[Dict[str, Any]]:
         with self._lock:
             items = list(self._items)
         if map_filter and map_filter != "ALL":
             items = [x for x in items if x.get("map_name") == map_filter]
+        if group_filter and group_filter != "ALL":
+            items = [x for x in items if x.get("group_tag", "") == group_filter]
         items.sort(key=lambda x: x.get("updated_at", x.get("created_at", 0)), reverse=True)
         return items
 
@@ -160,6 +162,10 @@ class UtilityLibraryStore:
                         cur["name"] = name
                     if payload.get("trajectory"):
                         cur["trajectory"] = payload["trajectory"]
+                    if payload.get("group_tag"):
+                        cur["group_tag"] = str(payload["group_tag"]).strip()
+                    if payload.get("role_tag"):
+                        cur["role_tag"] = str(payload["role_tag"]).strip()
                     cur["updated_at"] = now
                     self._items[i] = cur
                     self._save_locked()
@@ -176,6 +182,8 @@ class UtilityLibraryStore:
                 "style": style,
                 "thrower": str(payload.get("thrower", "")),
                 "round_num": int(payload.get("round_num", 1)),
+                "group_tag": str(payload.get("group_tag", "")).strip(),
+                "role_tag": str(payload.get("role_tag", "")).strip(),
                 "x": x,
                 "y": y,
                 "z": z,
@@ -364,8 +372,35 @@ class DojoPracticeManager:
             "sv_grenade_trajectory_prac_trailtime 6",
             "mp_warmup_end",
             'bind "n" "sv_rethrow_last_grenade"',
+            'bind "F6" "echo [DOJO_CMD] reset_spot"',
+            'bind "F7" "echo [DOJO_CMD] switch_stage"',
+            'bind "F8" "echo [DOJO_CMD] next"',
+            'bind "F9" "echo [DOJO_CMD] prev"',
+            'bind "F10" "echo [DOJO_CMD] mark_rep"',
+            'say_team "[练习台] 免切屏热键已绑定: F6归位 | F7引导/盲瞄 | F8下一颗 | F9上一颗 | F10计完成 | N重放"',
         ]
         self.bridge.send_commands(cmds, force=True)
+
+    def _get_console_log_path(self) -> Optional[Path]:
+        info = self.bridge.find_steam_and_cs2()
+        csgo_dir = info.get("csgo_dir")
+        if csgo_dir:
+            p = Path(csgo_dir) / "console.log"
+            if p.is_file():
+                return p
+        return None
+
+    def _consume_hotkey_commands(self, text: str):
+        """Parse `[DOJO_CMD] <action>` emitted by in-game F6..F10 binds and execute immediately."""
+        if "[DOJO_CMD]" not in text:
+            return
+        valid_acts = ("reset_spot", "switch_stage", "next", "prev", "mark_rep", "lock_aim", "rethrow")
+        for line in text.splitlines():
+            if "[DOJO_CMD]" in line:
+                act = line.split("[DOJO_CMD]", 1)[1].strip().split()[0] if line.split("[DOJO_CMD]", 1)[1].strip() else ""
+                if act in valid_acts:
+                    self.handle_action(act)
+                    return
 
     def _teleport_to_current(self, lock_exact_aim: bool = True):
         with self._lock:
@@ -499,7 +534,10 @@ class DojoPracticeManager:
             self._teleport_to_current(lock_exact_aim=(start_stage == "guided"))
             time.sleep(0.35)
 
-            # 5. Live `getpos` telemetry & throw verification loop
+            # 5. Live `getpos` telemetry + in-game F6..F10 hotkey listener loop
+            con_log = self._get_console_log_path()
+            con_offset = con_log.stat().st_size if (con_log and con_log.exists()) else 0
+
             while not self._stop_event.is_set():
                 with self._lock:
                     if not self._session["active"] or self._session["stage"] == "completed":
@@ -512,8 +550,31 @@ class DojoPracticeManager:
                 if not u:
                     break
 
+                # Check console.log tail for F6..F10 in-game hotkey presses
+                if con_log is None:
+                    con_log = self._get_console_log_path()
+                    if con_log and con_log.exists():
+                        con_offset = con_log.stat().st_size
+                elif con_log.exists():
+                    try:
+                        sz = con_log.stat().st_size
+                        if sz < con_offset:
+                            con_offset = 0
+                        if sz > con_offset:
+                            with con_log.open("r", encoding="utf-8", errors="ignore") as f:
+                                f.seek(con_offset)
+                                delta = f.read(65536)
+                                con_offset = f.tell()
+                            if delta:
+                                self._consume_hotkey_commands(delta)
+                    except Exception:
+                        pass
+
                 raw = self.bridge.send_and_read("getpos", wait_sec=0.14)
                 raw_txt = raw.get("output", "") if isinstance(raw, dict) else str(raw)
+                # Also check direct netcon output for [DOJO_CMD] echoes (works even without -condebug!)
+                if raw_txt and "[DOJO_CMD]" in raw_txt:
+                    self._consume_hotkey_commands(raw_txt)
                 live = parse_getpos_output(raw_txt)
                 if live:
                     tel = compute_lineup_errors(live, u)
@@ -523,7 +584,7 @@ class DojoPracticeManager:
                     # Optional auto throw detection via GSI active weapon switch when player is lined up
                     self._check_gsi_throw_trigger(tel, cur_stage)
 
-                time.sleep(0.55)
+                time.sleep(0.4)
         except Exception as e:
             with self._lock:
                 self._session["launching"] = False
@@ -662,6 +723,15 @@ class DojoPracticeManager:
         self._stop_event.set()
         if self._worker_thread and self._worker_thread.is_alive():
             self._worker_thread.join(timeout=1.5)
+        if not silent:
+            try:
+                if self.bridge.get_status().get("netcon_connected"):
+                    self.bridge.send_commands(
+                        ["unbind F6", "unbind F7", "unbind F8", "unbind F9", "unbind F10"],
+                        force=True,
+                    )
+            except Exception:
+                pass
         with self._lock:
             if not silent:
                 self._session = self._empty_session()

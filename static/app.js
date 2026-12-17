@@ -2475,7 +2475,8 @@
     const refreshDojoLibrary = async () => {
       try {
         const mapVal = $('dojoMapFilter').value || 'ALL';
-        const res = await fetch(`/api/dojo/library?map=${encodeURIComponent(mapVal)}`);
+        const groupVal = $('dojoGroupFilter') ? ($('dojoGroupFilter').value || 'ALL') : 'ALL';
+        const res = await fetch(`/api/dojo/library?map=${encodeURIComponent(mapVal)}&group=${encodeURIComponent(groupVal)}`);
         const data = await res.json();
         dojoLibrary = data.items || [];
         $('dojoLibCount').textContent = `${data.total || 0} 颗`;
@@ -2491,6 +2492,20 @@
           sel.appendChild(opt);
         }
         if ([...sel.options].some((o) => o.value === prevMap)) sel.value = prevMap;
+
+        // Sync tactic pack dropdown options
+        const gsel = $('dojoGroupFilter');
+        if (gsel) {
+          const prevG = gsel.value;
+          gsel.innerHTML = '<option value="ALL">全部战术包</option>';
+          for (const g of data.groups || []) {
+            const opt = document.createElement('option');
+            opt.value = g;
+            opt.textContent = g;
+            gsel.appendChild(opt);
+          }
+          if ([...gsel.options].some((o) => o.value === prevG)) gsel.value = prevG;
+        }
 
         const box = $('dojoLibList');
         if (!dojoLibrary.length) {
@@ -2654,6 +2669,7 @@
       }
     });
     $('dojoMapFilter').addEventListener('change', refreshDojoLibrary);
+    if ($('dojoGroupFilter')) $('dojoGroupFilter').addEventListener('change', refreshDojoLibrary);
     $('btnDojoSelectMap').addEventListener('click', () => {
       const targetMap = $('dojoMapFilter').value !== 'ALL'
         ? $('dojoMapFilter').value
@@ -2720,6 +2736,268 @@
           $('dojoErrorMsg').classList.add('err');
         }
       });
+    });
+
+    // =========================================================================
+    // One-Click Team Tactic Cloner (Default Clustering + 5-POV Pack + 6-Grid)
+    // =========================================================================
+    let cloneTeam = 'T';
+    let cloneSelectedRound = 1;
+    let cloneBlueprint = null;
+    let clonePollTimer = null;
+    let lastCloneOutputDir = '';
+
+    const loadCloneBlueprint = async (roundNum) => {
+      const demo = getActiveDemo();
+      if (!demo) return;
+      cloneSelectedRound = roundNum;
+      const startSec = Math.max(0, Number($('cloneStartSec').value || 0));
+      const endSec = Math.max(startSec + 4, Number($('cloneEndSec').value || 22));
+      const res = await fetch('/api/tactics/team-blueprint', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          demo_id: demo.id,
+          round_num: roundNum,
+          team: cloneTeam,
+          start_sec: startSec,
+          end_sec: endSec,
+        }),
+      });
+      const bp = await res.json();
+      if (!bp.ok) {
+        $('cloneRoleList').innerHTML = `<div class="empty-tip">${bp.error || '加载失败'}</div>`;
+        return;
+      }
+      cloneBlueprint = bp;
+      const sideCn = cloneTeam === 'T' ? '进攻方 (T)' : '防守方 (CT)';
+      const pTag = bp.is_pistol ? '手枪局' : bp.econ_label;
+      $('cloneTargetTitle').textContent = `${bp.map_name.toUpperCase()} R${bp.round_num} ${pTag} · ${sideCn}`;
+      $('cloneTargetMeta').textContent = `共 ${bp.roles.length} 名选手 · 时间窗内投掷 ${bp.total_utilities} 颗道具 · 胜方: ${bp.winner || '-'}`;
+
+      const box = $('cloneRoleList');
+      box.innerHTML = '';
+      for (const role of bp.roles) {
+        role._checked = true;
+        const row = document.createElement('label');
+        row.className = 'clone-role-row';
+        row.innerHTML = `
+          <div class="clone-role-left">
+            <input type="checkbox" checked />
+            <span class="role-badge ${cloneTeam === 'T' ? 't' : ''}">${role.role_tag}</span>
+            <div style="min-width:0;flex:1;">
+              <div style="font-weight:700;font-size:12px;">${role.name}</div>
+              <div class="kill-meta" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${role.summary}</div>
+            </div>
+          </div>
+          <span class="occ-pill ${role.util_count > 0 ? 'ok' : ''}">${role.util_count} 道具</span>
+        `;
+        row.querySelector('input').addEventListener('change', (e) => {
+          role._checked = e.target.checked;
+        });
+        box.appendChild(row);
+      }
+    };
+
+    const refreshCloneClusters = async () => {
+      const demo = getActiveDemo();
+      const box = $('cloneClusterList');
+      if (!demo) {
+        box.innerHTML = '<div class="empty-tip">请先在左侧载入一个 Demo</div>';
+        return;
+      }
+      const econ = $('cloneEconFilter').value || 'all';
+      const res = await fetch('/api/tactics/cluster-defaults', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          demo_id: demo.id,
+          team: cloneTeam,
+          econ_filter: econ,
+          window_sec: 16.0,
+        }),
+      });
+      const data = await res.json();
+      const clusters = data.clusters || [];
+      const curRound = getActiveRound();
+      box.innerHTML = '';
+
+      // Quick card for currently active round (e.g., R1 Pistol Round)
+      if (curRound) {
+        const curCard = document.createElement('div');
+        curCard.className = 'review-item' + (cloneSelectedRound === curRound.round ? ' active' : '');
+        curCard.innerHTML = `
+          <div class="util-top">
+            <strong>当前回合 · R${curRound.round}${curRound.is_pistol ? ' 手枪局' : ''}</strong>
+            <span class="occ-pill warn">快速复刻</span>
+          </div>
+          <div class="util-bottom">
+            <span class="kill-meta">${demo.map_name} · ${cloneTeam} 5人开局分工</span>
+          </div>
+        `;
+        curCard.addEventListener('click', () => {
+          box.querySelectorAll('.review-item').forEach((el) => el.classList.remove('active'));
+          curCard.classList.add('active');
+          loadCloneBlueprint(curRound.round);
+        });
+        box.appendChild(curCard);
+      }
+
+      for (const cl of clusters) {
+        const div = document.createElement('div');
+        div.className = 'review-item' + (cloneSelectedRound === cl.rep_round && (!curRound || curRound.round !== cl.rep_round) ? ' active' : '');
+        const rTxt = cl.rounds.slice(0, 6).map((n) => `R${n}`).join('/');
+        div.innerHTML = `
+          <div class="util-top">
+            <strong>#${cl.rank} ${cl.shape}</strong>
+            <span class="occ-pill ${cl.count >= 2 ? 'ok' : ''}">出现 ${cl.count} 次</span>
+          </div>
+          <div class="util-bottom">
+            <span class="kill-meta">${rTxt} · 胜率 ${cl.win_rate}% · 均${cl.avg_utils}道具</span>
+          </div>
+        `;
+        div.addEventListener('click', () => {
+          box.querySelectorAll('.review-item').forEach((el) => el.classList.remove('active'));
+          div.classList.add('active');
+          loadCloneBlueprint(cl.rep_round);
+        });
+        box.appendChild(div);
+      }
+
+      const initR = curRound ? curRound.round : (clusters[0]?.rep_round || 1);
+      loadCloneBlueprint(initR);
+    };
+
+    const pollCloneStatus = async () => {
+      try {
+        const res = await fetch('/api/tactics/record-status');
+        const st = await res.json();
+        $('cloneStatusMsg').textContent = st.error || st.current_label || '';
+        $('cloneStatusMsg').classList.toggle('err', Boolean(st.error));
+        $('btnStopTeamClone').classList.toggle('hidden', !st.running);
+        if (st.output_dir && st.done) {
+          lastCloneOutputDir = st.output_dir;
+          $('btnOpenCloneDir').classList.remove('hidden');
+        }
+        if (st.six_grid_video && !st.running) {
+          $('cloneVideoWrap').classList.remove('hidden');
+          const vid = $('clonePreviewVideo');
+          vid.src = `/api/tactics/preview-video?path=${encodeURIComponent(st.six_grid_video)}&t=${Date.now()}`;
+          vid.load();
+        }
+        if (!st.running && clonePollTimer) {
+          clearInterval(clonePollTimer);
+          clonePollTimer = null;
+        }
+      } catch (e) {}
+    };
+
+    $('btnOpenCloneModal').addEventListener('click', () => {
+      $('cloneModal').classList.remove('hidden');
+      const curR = getActiveRound();
+      if (curR) cloneSelectedRound = curR.round;
+      refreshCloneClusters();
+    });
+    $('btnCloseCloneModal').addEventListener('click', () => {
+      $('cloneModal').classList.add('hidden');
+      const vid = $('clonePreviewVideo');
+      if (vid) vid.pause();
+    });
+
+    document.querySelectorAll('#cloneTeamGroup .seg-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        cloneTeam = btn.dataset.team;
+        document.querySelectorAll('#cloneTeamGroup .seg-btn').forEach((b) =>
+          b.classList.toggle('active', b.dataset.team === cloneTeam)
+        );
+        refreshCloneClusters();
+      });
+    });
+    $('cloneEconFilter').addEventListener('change', refreshCloneClusters);
+    ['cloneStartSec', 'cloneEndSec'].forEach((id) => {
+      $(id).addEventListener('change', () => loadCloneBlueprint(cloneSelectedRound));
+    });
+
+    $('btnStartTeamClone').addEventListener('click', async () => {
+      const demo = getActiveDemo();
+      if (!demo || !cloneBlueprint) return;
+      const selectedRoles = (cloneBlueprint.roles || []).filter((r) => r._checked !== false);
+      if (!selectedRoles.length) {
+        $('cloneStatusMsg').textContent = '请至少勾选 1 名选手';
+        $('cloneStatusMsg').classList.add('err');
+        return;
+      }
+      $('cloneStatusMsg').textContent = '正在启动 5 人第一视角战术包录制...';
+      $('cloneStatusMsg').classList.remove('err');
+      $('btnOpenCloneDir').classList.add('hidden');
+      $('cloneVideoWrap').classList.add('hidden');
+      const res = await fetch('/api/tactics/team-clone-start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          map_name: demo.map_name,
+          round_num: cloneBlueprint.round_num,
+          team: cloneTeam,
+          roles: selectedRoles,
+          start_sec: Number($('cloneStartSec').value || 0),
+          end_sec: Number($('cloneEndSec').value || 22),
+          freeze_end_tick: cloneBlueprint.freeze_end_tick,
+          demo_id: demo.id,
+          demo_filepath: demo.filepath,
+          include_6grid: $('chkClone6Grid').checked,
+          fps: 30,
+          timescale: 1.0,
+        }),
+      });
+      const data = await res.json();
+      if (!data.ok) {
+        $('cloneStatusMsg').textContent = data.error || '启动失败';
+        $('cloneStatusMsg').classList.add('err');
+        return;
+      }
+      if (clonePollTimer) clearInterval(clonePollTimer);
+      clonePollTimer = setInterval(pollCloneStatus, 1200);
+      pollCloneStatus();
+    });
+
+    $('btnStopTeamClone').addEventListener('click', async () => {
+      await fetch('/api/tactics/record-stop', { method: 'POST' });
+      pollCloneStatus();
+    });
+
+    $('btnOpenCloneDir').addEventListener('click', async () => {
+      if (!lastCloneOutputDir) return;
+      await fetch('/api/tactics/open-dir', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: lastCloneOutputDir }),
+      });
+    });
+
+    $('btnImportPackToDojo').addEventListener('click', async () => {
+      if (!cloneBlueprint) return;
+      const selectedRoles = (cloneBlueprint.roles || []).filter((r) => r._checked !== false);
+      const tag = `${cloneBlueprint.map_name.replace('de_', '').toUpperCase()} R${cloneBlueprint.round_num} ${cloneTeam}${cloneBlueprint.is_pistol ? '手枪局' : '默认包'}`;
+      const res = await fetch('/api/dojo/library/import-pack', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          map_name: cloneBlueprint.map_name,
+          round_num: cloneBlueprint.round_num,
+          group_tag: tag,
+          roles: selectedRoles,
+        }),
+      });
+      const data = await res.json();
+      if (data.ok) {
+        $('cloneStatusMsg').textContent = data.count > 0
+          ? `已将 ${data.count} 颗道具按选手分工导入练习台（战术包：${data.group_tag}）！`
+          : '当前时间窗内选中选手没有投掷物记录（可调大时间窗后再导入）';
+        $('cloneStatusMsg').classList.remove('err');
+      } else {
+        $('cloneStatusMsg').textContent = data.error || '导入失败';
+        $('cloneStatusMsg').classList.add('err');
+      }
     });
   }
 
@@ -2821,6 +3099,8 @@
       $('btnOpenReviewModal').click();
     } else if (directModal === 'dojo') {
       $('btnOpenDojoModal').click();
+    } else if (directModal === 'clone') {
+      $('btnOpenCloneModal').click();
     }
   }
 

@@ -24,6 +24,7 @@ from cs2_bridge import CS2SyncBridge
 from demo_service import parse_demo_file, scan_local_demos
 from dojo_manager import DojoPracticeManager
 from review_manager import ReviewQueueManager
+from tactic_cloner import build_round_team_blueprint, cluster_opening_defaults
 from tactic_exporter import FFmpegBatchRecorder, generate_practice_cfg
 
 HTTP_PORT = int(os.environ.get("CS2_SCOUT_PORT", "18765"))
@@ -191,12 +192,29 @@ class ScoutHandler(BaseHTTPRequestHandler):
             self._serve_video_file(Path(u["video_path"]))
             return
 
+        if path == "/api/tactics/preview-video":
+            raw_p = qs.get("path", [""])[0]
+            if not raw_p:
+                self.send_error(HTTPStatus.NOT_FOUND, "Video Not Found")
+                return
+            try:
+                vp = Path(raw_p).resolve()
+                if not str(vp).startswith(str(EXPORTS_DIR.resolve())) or not vp.is_file():
+                    self.send_error(HTTPStatus.FORBIDDEN, "Forbidden")
+                    return
+                self._serve_video_file(vp)
+            except Exception:
+                self.send_error(HTTPStatus.NOT_FOUND, "Video Not Found")
+            return
+
         if path == "/api/dojo/library":
             map_f = qs.get("map", ["ALL"])[0]
-            all_lib = DOJO.library.list_items("ALL")
+            group_f = qs.get("group", ["ALL"])[0]
+            all_lib = DOJO.library.list_items("ALL", "ALL")
             maps = sorted({x.get("map_name", "") for x in all_lib if x.get("map_name")})
-            items = all_lib if map_f == "ALL" else [x for x in all_lib if x.get("map_name") == map_f]
-            self._send_json({"items": items, "maps": maps, "total": len(all_lib)})
+            groups = sorted({x.get("group_tag", "") for x in all_lib if x.get("group_tag")})
+            items = DOJO.library.list_items(map_f, group_f)
+            self._send_json({"items": items, "maps": maps, "groups": groups, "total": len(all_lib)})
             return
 
         if path == "/api/dojo/session":
@@ -529,6 +547,95 @@ class ScoutHandler(BaseHTTPRequestHandler):
                 body = self._read_json_body()
                 util = DOJO.library.add_utility(body)
                 self._send_json({"ok": True, "utility": util})
+            except Exception as e:
+                self._send_json({"ok": False, "error": str(e)}, status=400)
+            return
+
+        if path == "/api/dojo/library/import-pack":
+            try:
+                body = self._read_json_body()
+                map_name = str(body.get("map_name", "de_mirage"))
+                round_num = int(body.get("round_num", 1))
+                group_tag = str(body.get("group_tag", "")).strip() or f"{map_name.replace('de_', '').upper()} R{round_num} 战术包"
+                roles = body.get("roles") or []
+                added = []
+                for role in roles:
+                    rtag = f"{role.get('role_tag', '')} · {role.get('name', '')}".strip(" ·")
+                    for lu in (role.get("utilities") or []):
+                        u = DOJO.library.add_utility({
+                            "name": f"[{role.get('role_tag', '')}] {lu.get('kind_cn', '道具')} ({lu.get('style', '站投')}) · {role.get('name', '')[:8]}",
+                            "map_name": map_name,
+                            "round_num": round_num,
+                            "group_tag": group_tag,
+                            "role_tag": rtag,
+                            **lu,
+                        })
+                        added.append(u)
+                self._send_json({"ok": True, "count": len(added), "group_tag": group_tag, "items": added})
+            except Exception as e:
+                self._send_json({"ok": False, "error": str(e)}, status=400)
+            return
+
+        if path == "/api/tactics/cluster-defaults":
+            try:
+                body = self._read_json_body()
+                demo_id = str(body.get("demo_id", ""))
+                cache_file = CACHE_DIR / f"{demo_id}.json"
+                if not cache_file.is_file():
+                    self._send_json({"ok": False, "error": "未找到 Demo 缓存，请先载入 Demo"}, status=404)
+                    return
+                demo = json.loads(cache_file.read_text(encoding="utf-8"))
+                res = cluster_opening_defaults(
+                    demo,
+                    STATIC_DIR,
+                    team=str(body.get("team", "T")),
+                    econ_filter=str(body.get("econ_filter", "all")),
+                    window_sec=float(body.get("window_sec", 16.0)),
+                )
+                self._send_json({"ok": True, **res})
+            except Exception as e:
+                self._send_json({"ok": False, "error": str(e)}, status=400)
+            return
+
+        if path == "/api/tactics/team-blueprint":
+            try:
+                body = self._read_json_body()
+                demo_id = str(body.get("demo_id", ""))
+                cache_file = CACHE_DIR / f"{demo_id}.json"
+                if not cache_file.is_file():
+                    self._send_json({"ok": False, "error": "未找到 Demo 缓存"}, status=404)
+                    return
+                demo = json.loads(cache_file.read_text(encoding="utf-8"))
+                res = build_round_team_blueprint(
+                    demo,
+                    round_num=int(body.get("round_num", 1)),
+                    team=str(body.get("team", "T")),
+                    start_sec=float(body.get("start_sec", 0.0)),
+                    end_sec=float(body.get("end_sec", 24.0)),
+                )
+                self._send_json(res, status=200 if res.get("ok") else 400)
+            except Exception as e:
+                self._send_json({"ok": False, "error": str(e)}, status=400)
+            return
+
+        if path == "/api/tactics/team-clone-start":
+            try:
+                body = self._read_json_body()
+                res = RECORDER.start_team_clone(
+                    map_name=str(body.get("map_name", "de_mirage")),
+                    round_num=int(body.get("round_num", 1)),
+                    team=str(body.get("team", "T")),
+                    roles=body.get("roles") or [],
+                    start_sec=float(body.get("start_sec", 0.0)),
+                    end_sec=float(body.get("end_sec", 22.0)),
+                    freeze_end_tick=int(body.get("freeze_end_tick", 0)),
+                    demo_id=str(body.get("demo_id", "")),
+                    demo_filepath=str(body.get("demo_filepath", "")),
+                    include_6grid=bool(body.get("include_6grid", True)),
+                    fps=int(body.get("fps", 30)),
+                    timescale=float(body.get("timescale", 1.0)),
+                )
+                self._send_json(res, status=200 if res.get("ok") else 400)
             except Exception as e:
                 self._send_json({"ok": False, "error": str(e)}, status=400)
             return

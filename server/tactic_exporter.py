@@ -297,6 +297,7 @@ class FFmpegBatchRecorder:
             "clips": [],
             "review_ids": [],
             "merged_video": "",
+            "six_grid_video": "",
             "output_dir": "",
             "error": "",
             "done": False,
@@ -863,15 +864,31 @@ class FFmpegBatchRecorder:
         banner_text: str,
         out_file: Path,
         use_desktop_direct: bool = False,
+        throw_cues: Optional[List[Dict[str, Any]]] = None,
     ) -> bool:
         import unicodedata
         clean_banner = unicodedata.normalize("NFKD", banner_text)
         clean_banner = clean_banner.replace(":", " ").replace("'", "").replace("%", "")
-        vf = (
-            f"scale=trunc(iw/2)*2:trunc(ih/2)*2,"
-            f"drawbox=x=0:y=0:w=iw:h=58:color=black@0.68:t=fill,"
-            f"drawtext={font_part}text='{clean_banner}':fontcolor=white:fontsize=28:x=24:y=15"
-        )
+        vf_parts = [
+            "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+            "drawbox=x=0:y=0:w=iw:h=58:color=black@0.68:t=fill",
+            f"drawtext={font_part}text='{clean_banner}':fontcolor=white:fontsize=28:x=24:y=15",
+        ]
+        # Optional amber throw-instant cue banner so learners instantly spot release timing
+        for cue in (throw_cues or [])[:4]:
+            t0 = max(0.0, float(cue.get("t_start", 0.0)))
+            t1 = min(record_dur, float(cue.get("t_end", t0 + 1.5)))
+            if t1 <= t0 + 0.15:
+                continue
+            ctext = unicodedata.normalize("NFKD", str(cue.get("text", "")))
+            ctext = ctext.replace(":", " ").replace("'", "").replace("%", "")
+            vf_parts.append(
+                f"drawbox=x=24:y=72:w=560:h=46:color=0xd97706@0.88:t=fill:enable='between(t,{t0:.2f},{t1:.2f})'"
+            )
+            vf_parts.append(
+                f"drawtext={font_part}text='{ctext}':fontcolor=white:fontsize=24:x=40:y=82:enable='between(t,{t0:.2f},{t1:.2f})'"
+            )
+        vf = ",".join(vf_parts)
         input_target = "desktop" if (use_desktop_direct or not window_title) else f"title={window_title}"
         cmd = [
             ffmpeg, "-y",
@@ -1089,8 +1106,8 @@ class FFmpegBatchRecorder:
                     with self._lock:
                         self._status["current_label"] = f"[{idx}/{len(clips_spec)}] 录制 1P 瞄点: {clip.get('label', '')}"
                     p1_start = max(0, throw_tick - int(64 * 2.5))
-                    # Seek with demo_resume running so GSI refreshes observer_slot cleanly for exact POV lock!
-                    p1_seek = max(0, p1_start - int(64 * 1.15 * timescale))
+                    # Pre-lock player POV while playing, then seek cleanly to exact p1_start so release is never missed!
+                    warmup_tick = max(0, p1_start - int(64 * 1.5))
                     self.bridge.send_commands(
                         [
                             "sv_cheats 1",
@@ -1101,21 +1118,30 @@ class FFmpegBatchRecorder:
                             "sv_grenade_trajectory_time_spectator 6",
                             "mirv_campath enable 0" if use_hlae else "spec_autodirector 0",
                             "spec_overview_mode 0",
-                            f"demo_gototick {p1_seek}",
-                            f"demo_timescale {timescale:.2f}",
+                            f"demo_gototick {warmup_tick}",
+                            "demo_timescale 1.00",
                             "demo_resume",
                         ],
                         force=True,
                     )
-                    time.sleep(1.05)
+                    time.sleep(0.95)
                     self.bridge.switch_to_first_person(steamid=player_steamid, player_name=player_name, force=True, retries=3)
-                    time.sleep(0.18)
+                    self.bridge.send_commands([f"demo_gototick {p1_start}", "demo_pause"], force=True)
+                    time.sleep(0.9)
+                    self.bridge.send_commands(["spec_mode 5", f"demo_timescale {timescale:.2f}", "demo_resume"], force=True)
                     p1_file = out_dir / f"{idx:02d}_{safe_slug}_1p.mp4"
-                    p1_dur = max(2.4, 3.2 / max(0.25, timescale))
+                    p1_dur = max(2.8, 3.6 / max(0.25, timescale))
+                    t_throw_rel = max(0.3, (throw_tick - p1_start) / (64.0 * max(0.25, timescale)))
+                    cue = [{
+                        "t_start": max(0.0, t_throw_rel - 0.35),
+                        "t_end": t_throw_rel + 1.15,
+                        "text": f"出手: {lu.get('kind_cn', '道具')} [{lu.get('style', '站投')}]",
+                    }]
                     if self._capture_gdigrab(
                         ffmpeg, enc_args, font_part, window_title, fps, p1_dur,
                         f"[1P 瞄点] {banner_base}", p1_file,
                         use_desktop_direct=topmost_ok,
+                        throw_cues=cue,
                     ):
                         segment_files.append(p1_file)
 
@@ -1480,3 +1506,463 @@ class FFmpegBatchRecorder:
                 self._status["running"] = False
                 self._status["error"] = str(e)
                 self._status["current_label"] = "录制中断"
+
+    def start_team_clone(
+        self,
+        map_name: str,
+        round_num: int,
+        team: str,
+        roles: List[Dict[str, Any]],
+        start_sec: float,
+        end_sec: float,
+        freeze_end_tick: int,
+        demo_id: str,
+        demo_filepath: str,
+        include_6grid: bool = True,
+        fps: int = 30,
+        timescale: float = 1.0,
+    ) -> Dict[str, Any]:
+        """
+        One-Click Team Tactic Cloner:
+          - Records each selected player's synchronized 1st-person POV (`start_sec` -> `end_sec`)
+            with live throw-instant cue banners.
+          - Renders a synchronized 2D tactical radar MP4 for the exact same time window.
+          - Optionally composes all 5 POVs + 2D Radar + bottom 5-player role card into a single
+            1920x1080 6-panel synced tactical blueprint MP4.
+        """
+        ffmpeg = find_ffmpeg_binary()
+        if not ffmpeg:
+            return {"ok": False, "error": "未找到 ffmpeg.exe"}
+        if not roles:
+            return {"ok": False, "error": "请至少勾选 1 名选手"}
+
+        with self._lock:
+            if self._status["running"]:
+                return {"ok": False, "error": "当前已有录制任务正在运行"}
+            ts_tag = time.strftime("%Y%m%d_%H%M%S")
+            out_dir = self.exports_dir / f"{map_name}_R{round_num}_{team}_5人战术包_{ts_tag}"
+            out_dir.mkdir(parents=True, exist_ok=True)
+            self._stop_flag = False
+            self._status = {
+                "running": True,
+                "ffmpeg_path": ffmpeg,
+                "record_mode": "team_clone",
+                "total": len(roles) + (2 if include_6grid else 1),
+                "current": 0,
+                "current_label": f"正在准备 {map_name} R{round_num} ({team}) 5人战术复刻包...",
+                "clips": [],
+                "review_ids": [],
+                "merged_video": "",
+                "six_grid_video": "",
+                "output_dir": str(out_dir),
+                "error": "",
+                "done": False,
+            }
+
+        t = threading.Thread(
+            target=self._run_team_clone_worker,
+            args=(ffmpeg, out_dir, map_name, round_num, team, roles, start_sec, end_sec, freeze_end_tick, demo_id, demo_filepath, include_6grid, fps, timescale),
+            daemon=True,
+        )
+        self._thread = t
+        t.start()
+        return {"ok": True, "status": self.get_status()}
+
+    def _render_sync_radar_mp4(
+        self,
+        ffmpeg: str,
+        enc_args: List[str],
+        demo_id: str,
+        map_name: str,
+        round_num: int,
+        team: str,
+        start_tick: int,
+        dur_game_sec: float,
+        timescale: float,
+        fps: int,
+        out_file: Path,
+    ) -> bool:
+        """Render a crisp 640x360 (16:9) synchronized 2D tactical radar MP4 for the 6-panel master grid."""
+        import json
+        import math
+        from PIL import Image, ImageDraw, ImageFont
+
+        cache_file = self.cache_dir / f"{demo_id}.json"
+        if not cache_file.exists():
+            return False
+        demo = json.loads(cache_file.read_text(encoding="utf-8"))
+        r_obj = next((r for r in demo.get("rounds", []) if r["round"] == round_num), None)
+        if not r_obj:
+            return False
+
+        map_meta_all = json.loads((self.static_dir / "maps" / "map-data.json").read_text(encoding="utf-8"))
+        map_cfg = map_meta_all.get(map_name)
+        if not map_cfg:
+            return False
+
+        W, H = 640, 360
+        RSIZE = 340
+        RX0 = 16
+        RY0 = 10
+        radar_png = self.static_dir / "maps" / f"{map_name}.png"
+        radar_img = Image.open(radar_png).convert("RGBA").resize((RSIZE, RSIZE), Image.Resampling.LANCZOS) if radar_png.exists() else None
+        try:
+            font_md = ImageFont.truetype(r"C:\Windows\Fonts\msyhbd.ttc", 16)
+            font_sm = ImageFont.truetype(r"C:\Windows\Fonts\msyh.ttc", 11)
+        except Exception:
+            font_md = font_sm = ImageFont.load_default()
+
+        def w2s(wx, wy):
+            rx = (wx - map_cfg["pos_x"]) / map_cfg["scale"]
+            ry = (map_cfg["pos_y"] - wy) / map_cfg["scale"]
+            return RX0 + (rx / 1024.0) * RSIZE, RY0 + (ry / 1024.0) * RSIZE
+
+        def lerp_ang(a, b, u):
+            diff = (((b - a) % 360.0) + 540.0) % 360.0 - 180.0
+            return a + diff * u
+
+        frames = r_obj["frames"]
+        p_meta = {p["slot"]: p for p in r_obj["players"]}
+        out_dur = max(2.0, dur_game_sec / max(0.25, timescale))
+        total_f = max(24, int(out_dur * fps))
+
+        proc = subprocess.Popen(
+            [
+                ffmpeg, "-y",
+                "-f", "rawvideo", "-vcodec", "rawvideo",
+                "-s", f"{W}x{H}", "-pix_fmt", "rgb24", "-r", str(fps),
+                "-i", "-",
+                *enc_args,
+                "-movflags", "+faststart",
+                str(out_file),
+            ],
+            stdin=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+
+        for fi in range(total_f):
+            cur_tick = start_tick + (fi / fps) * 64.0 * timescale
+            cur_sec = max(0.0, (cur_tick - r_obj["freeze_end_tick"]) / 64.0)
+            lo, hi = 0, len(frames) - 1
+            while lo < hi:
+                mid = (lo + hi + 1) >> 1
+                if frames[mid][0] <= cur_tick:
+                    lo = mid
+                else:
+                    hi = mid - 1
+            f0 = frames[lo]
+            f1 = frames[min(lo + 1, len(frames) - 1)]
+            span = max(1.0, f1[0] - f0[0])
+            alpha = 0.0 if f1[0] == f0[0] else max(0.0, min(1.0, (cur_tick - f0[0]) / span))
+            f1_map = {row[0]: row for row in f1[1]}
+
+            canvas = Image.new("RGBA", (W, H), (11, 18, 32, 255))
+            if radar_img:
+                canvas.paste(radar_img, (RX0, RY0), radar_img)
+            draw = ImageDraw.Draw(canvas, "RGBA")
+
+            # Right info strip inside 640x360 cell
+            ix = RX0 + RSIZE + 14
+            draw.rounded_rectangle([ix, 12, W - 12, H - 12], radius=10, fill=(18, 28, 48, 255), outline=(51, 65, 85, 255), width=1)
+            draw.text((ix + 12, 22), f"2D 全局同步", fill=(248, 250, 252, 255), font=font_md)
+            draw.text((ix + 12, 48), f"{map_name.upper()} · R{round_num}", fill=(148, 163, 184, 255), font=font_sm)
+            draw.text((ix + 12, 70), f"阵营: {team}  |  {cur_sec:04.1f}s", fill=(250, 204, 21, 255), font=font_md)
+
+            # Active utilities summary on right strip
+            y_u = 108
+            for lu in (r_obj.get("lineups") or []):
+                if lu.get("team") != team:
+                    continue
+                if lu["tick"] - 64 <= cur_tick <= lu.get("det_tick", lu["tick"] + 120) + 96:
+                    draw.text((ix + 12, y_u), f"● {lu['sec']:.1f}s {lu['kind_cn']} ({lu['style']})", fill=(254, 240, 138, 255), font=font_sm)
+                    draw.text((ix + 24, y_u + 15), f"{lu['thrower'][:12]}", fill=(148, 163, 184, 255), font=font_sm)
+                    y_u += 36
+                    if y_u > H - 40:
+                        break
+
+            # Trails for cloned team
+            t_start = cur_tick - 64 * 4.5
+            trails = {}
+            for ti in range(max(0, lo - 70), lo + 1):
+                if frames[ti][0] < t_start:
+                    continue
+                for pr in frames[ti][1]:
+                    if pr[6] == 1:
+                        trails.setdefault(pr[0], []).append(w2s(pr[1], pr[2]))
+            for slot, pts in trails.items():
+                if len(pts) < 2:
+                    continue
+                m = p_meta.get(slot)
+                if not m:
+                    continue
+                is_team = m["team"] == team
+                col = ((251, 191, 36, 210) if team == "T" else (56, 189, 248, 210)) if is_team else (148, 163, 184, 60)
+                draw.line(pts, fill=col, width=2 if is_team else 1)
+
+            # In-flight & active grenades
+            for lu in (r_obj.get("lineups") or []):
+                det_t = lu.get("det_tick", lu["tick"] + 115)
+                if lu["tick"] <= cur_tick < det_t and "det_x" in lu:
+                    p0 = w2s(lu["x"], lu["y"])
+                    p1 = w2s(lu["det_x"], lu["det_y"])
+                    draw.line([p0, p1], fill=(253, 224, 71, 200), width=2)
+                    prog = (cur_tick - lu["tick"]) / max(1, det_t - lu["tick"])
+                    gx, gy = p0[0] + (p1[0] - p0[0]) * prog, p0[1] + (p1[1] - p0[1]) * prog
+                    draw.ellipse([gx - 3, gy - 3, gx + 3, gy + 3], fill=(254, 240, 138, 255))
+
+            for g in (r_obj.get("grenades") or []):
+                end_t = max(g["end_tick"], g["tick"] + 150) if g["kind"] in ("flash", "he") else g["end_tick"]
+                if g["tick"] <= cur_tick <= end_t:
+                    gx, gy = w2s(g["x"], g["y"])
+                    if g["kind"] == "smoke":
+                        draw.ellipse([gx - 10, gy - 10, gx + 10, gy + 10], fill=(226, 232, 240, 145), outline=(255, 255, 255, 220), width=1)
+                    elif g["kind"] == "molotov":
+                        draw.ellipse([gx - 9, gy - 9, gx + 9, gy + 9], fill=(239, 68, 68, 140), outline=(251, 146, 60, 240), width=1)
+                    elif g["kind"] == "flash":
+                        draw.ellipse([gx - 8, gy - 8, gx + 8, gy + 8], fill=(254, 249, 195, 190), outline=(250, 204, 21, 240), width=1)
+                    elif g["kind"] == "he":
+                        draw.ellipse([gx - 8, gy - 8, gx + 8, gy + 8], fill=(244, 63, 94, 140), outline=(244, 63, 94, 240), width=1)
+
+            # Players
+            for r0 in f0[1]:
+                slot = r0[0]
+                m = p_meta.get(slot)
+                if not m:
+                    continue
+                r1row = f1_map.get(slot, r0)
+                alive = r0[6] == 1
+                wx = r0[1] + (r1row[1] - r0[1]) * alpha if alive else r0[1]
+                wy = r0[2] + (r1row[2] - r0[2]) * alpha if alive else r0[2]
+                yaw = lerp_ang(r0[4], r1row[4], alpha) if alive else r0[4]
+                sx, sy = w2s(wx, wy)
+                is_team = m["team"] == team
+                col = (59, 130, 246, 255) if m["team"] == "CT" else (245, 158, 11, 255)
+                if not alive:
+                    draw.line([sx - 3, sy - 3, sx + 3, sy + 3], fill=(col[0], col[1], col[2], 140), width=1)
+                    draw.line([sx + 3, sy - 3, sx - 3, sy + 3], fill=(col[0], col[1], col[2], 140), width=1)
+                    continue
+                rad = math.radians(-yaw)
+                flen = 22 if is_team else 14
+                poly = [(sx, sy), (sx + math.cos(rad - 0.35) * flen, sy + math.sin(rad - 0.35) * flen), (sx + math.cos(rad + 0.35) * flen, sy + math.sin(rad + 0.35) * flen)]
+                draw.polygon(poly, fill=(col[0], col[1], col[2], 85 if is_team else 40))
+                rp = 5 if is_team else 4
+                draw.ellipse([sx - rp, sy - rp, sx + rp, sy + rp], fill=col, outline=(255, 255, 255, 255), width=1)
+                if is_team:
+                    draw.text((sx - 16, sy - rp - 13), m["name"][:6], fill=(254, 249, 195, 240), font=font_sm)
+
+            proc.stdin.write(canvas.convert("RGB").tobytes())
+
+        proc.stdin.close()
+        proc.wait()
+        return out_file.exists() and out_file.stat().st_size > 1000
+
+    def _run_team_clone_worker(
+        self,
+        ffmpeg: str,
+        out_dir: Path,
+        map_name: str,
+        round_num: int,
+        team: str,
+        roles: List[Dict[str, Any]],
+        start_sec: float,
+        end_sec: float,
+        freeze_end_tick: int,
+        demo_id: str,
+        demo_filepath: str,
+        include_6grid: bool,
+        fps: int,
+        timescale: float,
+    ):
+        from tactic_cloner import compose_six_grid_master_video
+
+        pov_files: List[tuple] = []
+        recorded_files: List[Path] = []
+        topmost_ok = False
+        try:
+            start_tick = max(0, int(freeze_end_tick + round(start_sec * 64.0)))
+            dur_game_sec = max(4.0, min(40.0, end_sec - start_sec))
+            rec_wall_dur = max(3.0, dur_game_sec / max(0.25, timescale))
+            enc_args = pick_video_encoder(ffmpeg)
+            font_opt = find_cjk_fontfile()
+            font_part = f"fontfile='{font_opt}':" if font_opt else ""
+
+            # Step 1: Render synchronized 2D global radar clip first (zero CS2 dependency)
+            with self._lock:
+                self._status["current"] = 1
+                self._status["current_label"] = "正在渲染同步 2D 全局战术雷达..."
+            radar_file = out_dir / f"00_{map_name}_R{round_num}_{team}_2D雷达.mp4"
+            radar_ok = self._render_sync_radar_mp4(
+                ffmpeg, enc_args, demo_id, map_name, round_num, team,
+                start_tick, dur_game_sec, timescale, min(30, fps), radar_file,
+            )
+
+            # Step 2: Backup CFG + ensure CS2 is running & demo loaded
+            if self.cfg_manager is not None:
+                self.cfg_manager.backup_player_cfg(force=False)
+                self.cfg_manager.save_recording_cfg(self.cfg_manager.get_recording_cfg(), sync_to_cs2=True)
+                self.cfg_manager.write_recording_state("recording", "5人整队战术包录制中，玩家原生配置已自动备份")
+            try:
+                self.bridge.install_gsi_cfg()
+            except Exception:
+                pass
+
+            conn_res = self.bridge.connect_netcon()
+            auto_launched = False
+            if not conn_res.get("netcon_connected"):
+                if self.bridge.is_cs2_running():
+                    raise RuntimeError("检测到 CS2 正在运行但未开启 -netconport 2121，请先关闭 CS2 后重试。")
+                with self._lock:
+                    self._status["current_label"] = "正在自动启动 CS2 客户端（带同步端口）..."
+                lres = self.bridge.launch_cs2_with_netcon()
+                if not lres.get("ok"):
+                    raise RuntimeError(lres.get("error", "无法启动 CS2"))
+                auto_launched = True
+                for sec in range(1, 80):
+                    with self._lock:
+                        if self._stop_flag:
+                            return
+                        self._status["current_label"] = f"正在等待 CS2 启动就绪 ({sec}s)..."
+                    time.sleep(1.0)
+                    if self.bridge.connect_netcon().get("netcon_connected"):
+                        break
+                else:
+                    raise RuntimeError("等待 CS2 启动超时")
+
+            need_playdemo = bool(demo_filepath and auto_launched)
+            if demo_filepath and not need_playdemo:
+                dinfo = self.bridge.send_and_read("demo_info", wait_sec=0.22).get("output", "")
+                if "_scout_rec" not in dinfo and map_name not in dinfo:
+                    need_playdemo = True
+            if need_playdemo:
+                with self._lock:
+                    self._status["current_label"] = "CS2 已就绪，正在载入 Demo..."
+                staged = self.bridge.stage_demo_for_playdemo(demo_filepath)
+                self.bridge.send_commands(["exec cs2_scout_record", "demo_ui_mode 0", f'playdemo "{staged}"'], force=True)
+                for sec in range(1, 15):
+                    with self._lock:
+                        if self._stop_flag:
+                            return
+                        self._status["current_label"] = f"正在等待 CS2 加载地图与 Demo ({sec}/14s)..."
+                    time.sleep(1.0)
+
+            self.bridge.send_commands(
+                [
+                    "exec cs2_scout_record",
+                    "sv_cheats 1",
+                    "cl_demo_freecam 0",
+                    "demo_ui_mode 0",
+                    "cl_drawhud 1",
+                    "cl_draw_only_deathnotices 1",
+                    "sv_grenade_trajectory_time_spectator 6",
+                    "spec_autodirector 0",
+                    "spec_overview_mode 0",
+                ],
+                force=True,
+            )
+            topmost_ok = set_cs2_window_topmost(True)
+            time.sleep(0.25)
+
+            # Step 3: Record each player's frame-synchronized 1P POV!
+            for idx, role in enumerate(roles[:5], start=1):
+                with self._lock:
+                    if self._stop_flag:
+                        break
+                    self._status["current"] = idx + 1
+                    self._status["current_label"] = f"[{idx}/{len(roles[:5])}] 正在录制 {role['role_tag']} {role['name']} 第一视角 ({start_sec:.0f}s~{end_sec:.0f}s)..."
+
+                pname = str(role.get("name", f"P{idx}")).replace('"', "")
+                sid = str(role.get("steamid", ""))
+                safe_p = "".join(c if c.isalnum() or c in ("_", "-") else "_" for c in pname)[:16] or f"p{idx}"
+                out_p = out_dir / f"{idx:02d}_{role['role_tag']}_{safe_p}_1P.mp4"
+
+                # Warmup pre-lock POV while demo is playing so GSI verifies exact observer_slot
+                warmup_tick = max(0, start_tick - 128)
+                self.bridge.send_commands(
+                    [f"demo_gototick {warmup_tick}", "demo_timescale 1.00", "demo_resume"],
+                    force=True,
+                )
+                time.sleep(0.95)
+                self.bridge.switch_to_first_person(steamid=sid, player_name=pname, force=True, retries=4)
+
+                # Pause cleanly on exact start_tick so all 5 POVs start on the exact same frame!
+                self.bridge.send_commands([f"demo_gototick {start_tick}", "demo_pause"], force=True)
+                time.sleep(0.95)
+                self.bridge.send_commands(["spec_mode 5", f"demo_timescale {timescale:.2f}", "demo_resume"], force=True)
+
+                # Build throw-instant cues for utilities thrown by this player in the window
+                cues = []
+                for lu in role.get("utilities") or []:
+                    t_rel = (lu["tick"] - start_tick) / (64.0 * max(0.25, timescale))
+                    if -0.2 <= t_rel <= rec_wall_dur:
+                        cues.append({
+                            "t_start": max(0.0, t_rel - 0.3),
+                            "t_end": min(rec_wall_dur, t_rel + 1.3),
+                            "text": f"出手 {lu['sec']:.1f}s: {lu['kind_cn']} [{lu['style']}]",
+                        })
+
+                banner = f"[{role['role_tag']}] {pname} ({team}) | {map_name} R{round_num} ({start_sec:.0f}s-{end_sec:.0f}s)"
+                if self._capture_gdigrab(
+                    ffmpeg, enc_args, font_part, "Counter-Strike 2", min(60, fps), rec_wall_dur,
+                    banner, out_p,
+                    use_desktop_direct=topmost_ok,
+                    throw_cues=cues,
+                ):
+                    pov_files.append((pname, out_p))
+                    recorded_files.append(out_p)
+                    with self._lock:
+                        self._status["clips"].append(str(out_p))
+
+            # Release topmost early so desktop returns cleanly while FFmpeg stitches the 6-grid master
+            set_cs2_window_topmost(False)
+            topmost_ok = False
+
+            # Step 4: Compose 1920x1080 6-Panel Synced Master Video (5x 1P + 2D Radar + bottom role cards)
+            six_grid_path = ""
+            if include_6grid and pov_files and not self._stop_flag:
+                with self._lock:
+                    self._status["current"] = len(roles[:5]) + 2
+                    self._status["current_label"] = "正在用 FFmpeg 合成 6 宫格同步战术大片 (5人1P + 2D全局)..."
+                grid_out = out_dir / f"{map_name}_R{round_num}_{team}_6宫格同步战术大片.mp4"
+                role_lines = []
+                for role in roles[:5]:
+                    lines = [f"{role['role_tag']} · {role['name']}"]
+                    u_list = role.get("utilities") or []
+                    if u_list:
+                        for lu in u_list[:4]:
+                            lines.append(f"• {lu['sec']:.1f}s {lu['kind_cn']} ({lu['style']})")
+                    else:
+                        lines.append("• 开局架枪 / 控图突破")
+                    role_lines.append("\n".join(lines))
+
+                side_cn = "进攻方 (T)" if team == "T" else "防守方 (CT)"
+                header = f"{map_name.upper()} R{round_num} · {side_cn} 开局战术复刻 ({start_sec:.0f}s ~ {end_sec:.0f}s)"
+                if compose_six_grid_master_video(
+                    ffmpeg, enc_args, pov_files, radar_file if radar_ok else None,
+                    grid_out, header, role_lines, fps=min(30, fps),
+                ):
+                    six_grid_path = str(grid_out)
+
+            with self._lock:
+                self._status["running"] = False
+                self._status["done"] = True
+                self._status["six_grid_video"] = six_grid_path
+                self._status["merged_video"] = six_grid_path or (str(recorded_files[0]) if recorded_files else "")
+                self._status["current_label"] = (
+                    f"5人战术复刻包已完成（{len(pov_files)} 条独立第一视角"
+                    + (" + 1 条 6 宫格同步大片）！" if six_grid_path else "）！")
+                )
+        except Exception as e:
+            with self._lock:
+                self._status["running"] = False
+                self._status["error"] = str(e)
+                self._status["current_label"] = "战术复刻录制中断"
+        finally:
+            try:
+                self.bridge.send_commands(
+                    ["cl_demo_freecam 1", "cl_drawhud 1", "cl_draw_only_deathnotices 0"],
+                    force=True,
+                )
+            except Exception:
+                pass
+            if topmost_ok:
+                set_cs2_window_topmost(False)

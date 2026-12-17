@@ -50,11 +50,14 @@
       <button class="btn btn-glass btn-sm" id="btnHudMode" title="隐藏全部 UI，仅保留 2D 小地图">
         小地图
       </button>
+      <button class="btn btn-accent btn-sm" id="btnOpenCloneModal" title="高频默认聚类 + 一键录制 5 人第一视角分工包与 6 宫格同步大片">
+        战术复刻
+      </button>
       <button class="btn btn-glass btn-sm" id="btnOpenReviewModal" title="人工审核第三人称道具片段并切换避墙机位">
-        审核队列 <span class="nav-badge hidden" id="reviewPendingBadge">0</span>
+        审核 <span class="nav-badge hidden" id="reviewPendingBadge">0</span>
       </button>
       <button class="btn btn-primary btn-sm" id="btnOpenDojoModal" title="个人道具积累库与 CS2 互动练习控制台">
-        练习控制台
+        练习台
       </button>
       <button class="btn btn-glass btn-sm" id="btnCfgMgr" title="备份/恢复游戏原生 CFG，管理录制专用 CFG">
         CFG
@@ -552,7 +555,12 @@
             <select id="dojoMapFilter" class="select-sm" style="flex:1;">
               <option value="ALL">全部地图</option>
             </select>
-            <button class="btn btn-xs btn-glass" id="btnDojoSelectMap">全选当前图</button>
+            <button class="btn btn-xs btn-glass" id="btnDojoSelectMap">全选</button>
+          </div>
+          <div class="local-dir-row" style="margin-bottom:6px;">
+            <select id="dojoGroupFilter" class="select-sm" style="flex:1;">
+              <option value="ALL">全部战术包</option>
+            </select>
           </div>
           <div class="list-box flex-grow" id="dojoLibList">
             <div class="empty-tip">道具库为空，可在「道具复盘」点收藏或通过审核队列入库</div>
@@ -626,13 +634,92 @@
             <button class="btn btn-sm btn-glass" data-dojo-act="prev">上一颗</button>
             <button class="btn btn-sm btn-glass" data-dojo-act="next">下一颗</button>
           </div>
+          <div class="hotkey-strip">
+            <span>游戏内免切屏热键</span>
+            <code>F6 归位</code>
+            <code>F7 引导/盲瞄</code>
+            <code>F8 下一颗</code>
+            <code>F9 上一颗</code>
+            <code>F10 计完成</code>
+            <code>N 重放</code>
+          </div>
           <div class="status-msg" id="dojoErrorMsg" style="margin-top:0;"></div>
         </div>
       </div>
     </div>
   </div>
 
-  <script src="/radar.js?v=11"></script>
-  <script src="/app.js?v=11"></script>
+  <!-- Modal: Team Tactic Cloner (Default Clustering + 5-Player 1P POV Pack + 6-Grid Synced Master) -->
+  <div class="modal-backdrop hidden" id="cloneModal">
+    <div class="modal modal-xl">
+      <div class="modal-head">
+        <div style="display:flex;align-items:center;gap:10px;">
+          <h3>一键复刻整队战术（5 人分工包）</h3>
+          <div class="segmented" id="cloneTeamGroup">
+            <button class="seg-btn active" data-team="T">进攻方 (T)</button>
+            <button class="seg-btn" data-team="CT">防守方 (CT)</button>
+          </div>
+          <select id="cloneEconFilter" class="select-sm">
+            <option value="all">全部回合</option>
+            <option value="pistol">仅手枪局</option>
+            <option value="full">长枪局</option>
+            <option value="force">强起/半起</option>
+            <option value="eco">ECO 局</option>
+          </select>
+        </div>
+        <button class="btn btn-xs btn-glass" id="btnCloseCloneModal">关闭</button>
+      </div>
+      <div class="modal-body split-modal-body">
+        <!-- Left: Frequent Opening Default Clusters + Current Round -->
+        <div class="split-left">
+          <div class="sc-label" style="margin-bottom:6px;">高频默认自动聚类 &amp; 目标回合</div>
+          <div class="list-box flex-grow" id="cloneClusterList">
+            <div class="empty-tip">请先载入一个 Demo</div>
+          </div>
+        </div>
+
+        <!-- Right: 5-Player Role Breakdown + One-Click 5-POV / 6-Grid Recorder -->
+        <div class="split-right">
+          <div class="status-card">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+              <div>
+                <div class="sc-val" id="cloneTargetTitle" style="font-size:14px;">请选择左侧默认体系或回合</div>
+                <div class="sc-sub" id="cloneTargetMeta">-</div>
+              </div>
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <span class="hint">时间窗</span>
+                <input type="number" id="cloneStartSec" class="input-inline" style="width:52px;" value="0" min="0" max="120" />
+                <span class="hint">~</span>
+                <input type="number" id="cloneEndSec" class="input-inline" style="width:52px;" value="22" min="4" max="120" />
+                <span class="hint">s</span>
+                <label class="opt-check" style="margin-left:4px;">
+                  <input type="checkbox" id="chkClone6Grid" checked /> 合成 6 宫格同步大片
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <div class="list-box" id="cloneRoleList" style="max-height:305px;">
+            <div class="empty-tip">暂无 5 人分工数据</div>
+          </div>
+
+          <div class="local-dir-row" style="flex-wrap:wrap;">
+            <button class="btn btn-primary" id="btnStartTeamClone" style="flex:1;">录制 5 人第一视角 + 6 宫格大片</button>
+            <button class="btn btn-outline hidden" id="btnStopTeamClone">停止</button>
+            <button class="btn btn-accent" id="btnImportPackToDojo">整队道具导入练习台</button>
+            <button class="btn btn-glass hidden" id="btnOpenCloneDir">打开目录</button>
+          </div>
+          <div class="status-msg" id="cloneStatusMsg" style="margin-top:0;"></div>
+
+          <div class="review-video-wrap hidden" id="cloneVideoWrap" style="max-height:270px;">
+            <video id="clonePreviewVideo" controls playsinline></video>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/radar.js?v=12"></script>
+  <script src="/app.js?v=12"></script>
 </body>
 </html>
