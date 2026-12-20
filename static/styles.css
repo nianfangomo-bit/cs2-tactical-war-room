@@ -351,12 +351,12 @@ body.focus-canvas .right-panel {
 
 /* Modal pop-in animation */
 @keyframes modalPop {
-  0% { opacity: 0; transform: scale(0.94) translateY(8px); }
-  100% { opacity: 1; transform: scale(1) translateY(0); }
+  0% { transform: scale(0.97) translateY(6px); }
+  100% { transform: scale(1) translateY(0); }
 }
 
 .modal {
-  animation: modalPop 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+  animation: modalPop 0.18s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
 .card {
@@ -901,6 +901,9 @@ body.focus-canvas .right-panel {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  position: relative;
+  z-index: 1;
+  isolation: isolate;
 }
 
 .modal-lg { width: 660px; }
@@ -1051,6 +1054,10 @@ textarea.cfg-textarea {
   padding-right: 12px;
 }
 
+.split-left > .input {
+  flex: 0 0 auto;
+}
+
 .split-right {
   display: flex;
   flex-direction: column;
@@ -1133,6 +1140,16 @@ textarea.cfg-textarea {
   font-family: var(--mono);
   background: #e2e8f0;
   color: #334155;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.review-item .util-top strong,
+.dojo-lib-item .util-top strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
 }
 .occ-pill.ok { background: #dcfce7; color: #15803d; }
 .occ-pill.warn { background: #fef3c7; color: #b45309; }
@@ -1314,3 +1331,104 @@ textarea.cfg-textarea {
 }
 
 .role-badge.t { background: #fffbeb; color: #b45309; }
+
+/* Tactic Video Library Folder Tree */
+.folder-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+
+.folder-demo-head {
+  font-size: 11px;
+  font-weight: 800;
+  color: #334155;
+  padding: 4px 8px;
+  background: #e2e8f0;
+  border-radius: 6px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: var(--mono);
+}
+
+/* Scouting Dashboard Cards & Stacked Direction Bars */
+.scout-card-preview {
+  width: 100%;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid #1e293b;
+  background: #0b1220;
+}
+
+.scout-card-preview img {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.scout-pred-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.scout-pred-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 7px 9px;
+}
+
+.scout-pred-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.scout-bar-track {
+  display: flex;
+  width: 100%;
+  height: 18px;
+  border-radius: 6px;
+  overflow: hidden;
+  background: #e2e8f0;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #fff;
+}
+
+.scout-bar-seg {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.scout-bar-seg.seg-a { background: #0ea5e9; }
+.scout-bar-seg.seg-mid { background: #8b5cf6; }
+.scout-bar-seg.seg-b { background: #f59e0b; }
+
+.scout-playbook-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.scout-playbook-item {
+  font-size: 12px;
+  line-height: 1.5;
+  padding: 6px 9px;
+  border-radius: 7px;
+  background: #fff;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--primary);
+}

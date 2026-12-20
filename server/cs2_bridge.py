@@ -448,9 +448,9 @@ class CS2SyncBridge:
             p = Path(self._custom_hlae_path)
             candidates.append(p if p.is_file() else (p / "HLAE.exe"))
         for root in (
-            r"C:\HLAE", r"D:\HLAE", r"E:\HLAE",
+            r"C:\HLAE", r"D:\HLAE", r"E:\HLAE", r"F:\HLAE", r"F:\hlae_latest",
             r"C:\Program Files\HLAE", r"C:\Program Files (x86)\HLAE",
-            r"D:\Tools\HLAE", r"E:\Tools\HLAE",
+            r"D:\Tools\HLAE", r"E:\Tools\HLAE", r"F:\Tools\HLAE",
             str(Path.home() / "Desktop" / "HLAE"),
             str(Path.home() / "Downloads" / "HLAE"),
         ):

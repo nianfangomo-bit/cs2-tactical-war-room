@@ -1518,38 +1518,64 @@ class FFmpegBatchRecorder:
         freeze_end_tick: int,
         demo_id: str,
         demo_filepath: str,
-        include_6grid: bool = True,
+        include_6grid: bool = False,
+        tactic_name: str = "",
         fps: int = 30,
         timescale: float = 1.0,
     ) -> Dict[str, Any]:
         """
-        One-Click Team Tactic Cloner:
-          - Records each selected player's synchronized 1st-person POV (`start_sec` -> `end_sec`)
-            with live throw-instant cue banners.
-          - Renders a synchronized 2D tactical radar MP4 for the exact same time window.
-          - Optionally composes all 5 POVs + 2D Radar + bottom 5-player role card into a single
-            1920x1080 6-panel synced tactical blueprint MP4.
+        One-Click Team Tactic Cloner (clean per-Demo / per-Tactic folder layout):
+          - Saves under `exports/tactic_packs/<demo_folder>/<tactic_name>/` with `tactic_meta.json`.
+          - Records each selected player's clean 1st-person POV (`01_..._1P.mp4` .. `05_..._1P.mp4`)
+            without distracting timestamp popups so every file can be sent directly to teammates.
+          - Optionally (`include_6grid=True`) renders the 2D radar + 1920x1080 6-panel showcase MP4.
         """
+        import json as _json
         ffmpeg = find_ffmpeg_binary()
         if not ffmpeg:
             return {"ok": False, "error": "未找到 ffmpeg.exe"}
         if not roles:
             return {"ok": False, "error": "请至少勾选 1 名选手"}
 
+        def _safe_dir(s: str, fallback: str) -> str:
+            cleaned = "".join(c if (c.isalnum() or c in ("_", "-", " ", "（", "）") or ("\u4e00" <= c <= "\u9fff")) else "_" for c in str(s or "").strip())
+            cleaned = cleaned.strip(" _")[:48]
+            return cleaned or fallback
+
         with self._lock:
             if self._status["running"]:
                 return {"ok": False, "error": "当前已有录制任务正在运行"}
-            ts_tag = time.strftime("%Y%m%d_%H%M%S")
-            out_dir = self.exports_dir / f"{map_name}_R{round_num}_{team}_5人战术包_{ts_tag}"
+            demo_stem = Path(demo_filepath).stem if demo_filepath else f"{map_name}_{demo_id[:8]}"
+            demo_folder = _safe_dir(demo_stem, map_name)
+            default_tactic = f"R{round_num}_{team}_战术"
+            tactic_folder = _safe_dir(tactic_name or default_tactic, default_tactic)
+            out_dir = self.exports_dir / "tactic_packs" / demo_folder / tactic_folder
+            if out_dir.exists() and any(out_dir.glob("*.mp4")):
+                out_dir = self.exports_dir / "tactic_packs" / demo_folder / f"{tactic_folder}_{time.strftime('%H%M%S')}"
             out_dir.mkdir(parents=True, exist_ok=True)
+            meta = {
+                "demo_name": demo_folder,
+                "demo_filepath": demo_filepath,
+                "demo_id": demo_id,
+                "map_name": map_name,
+                "round_num": round_num,
+                "team": team,
+                "tactic_name": tactic_name or default_tactic,
+                "start_sec": start_sec,
+                "end_sec": end_sec,
+                "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "players": [{"role_tag": r.get("role_tag", ""), "name": r.get("name", ""), "steamid": r.get("steamid", "")} for r in roles[:5]],
+            }
+            (out_dir / "tactic_meta.json").write_text(_json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+
             self._stop_flag = False
             self._status = {
                 "running": True,
                 "ffmpeg_path": ffmpeg,
                 "record_mode": "team_clone",
-                "total": len(roles) + (2 if include_6grid else 1),
+                "total": len(roles) + (2 if include_6grid else 0),
                 "current": 0,
-                "current_label": f"正在准备 {map_name} R{round_num} ({team}) 5人战术复刻包...",
+                "current_label": f"正在准备 {map_name} R{round_num} ({team}) 5人第一视角...",
                 "clips": [],
                 "review_ids": [],
                 "merged_video": "",
@@ -1786,15 +1812,17 @@ class FFmpegBatchRecorder:
             font_opt = find_cjk_fontfile()
             font_part = f"fontfile='{font_opt}':" if font_opt else ""
 
-            # Step 1: Render synchronized 2D global radar clip first (zero CS2 dependency)
-            with self._lock:
-                self._status["current"] = 1
-                self._status["current_label"] = "正在渲染同步 2D 全局战术雷达..."
+            # Step 1: Only render 2D global radar when optional 6-grid showcase is requested
             radar_file = out_dir / f"00_{map_name}_R{round_num}_{team}_2D雷达.mp4"
-            radar_ok = self._render_sync_radar_mp4(
-                ffmpeg, enc_args, demo_id, map_name, round_num, team,
-                start_tick, dur_game_sec, timescale, min(30, fps), radar_file,
-            )
+            radar_ok = False
+            if include_6grid:
+                with self._lock:
+                    self._status["current"] = 1
+                    self._status["current_label"] = "正在渲染同步 2D 全局战术雷达..."
+                radar_ok = self._render_sync_radar_mp4(
+                    ffmpeg, enc_args, demo_id, map_name, round_num, team,
+                    start_tick, dur_game_sec, timescale, min(30, fps), radar_file,
+                )
 
             # Step 2: Backup CFG + ensure CS2 is running & demo loaded
             if self.cfg_manager is not None:
@@ -1889,23 +1917,13 @@ class FFmpegBatchRecorder:
                 time.sleep(0.95)
                 self.bridge.send_commands(["spec_mode 5", f"demo_timescale {timescale:.2f}", "demo_resume"], force=True)
 
-                # Build throw-instant cues for utilities thrown by this player in the window
-                cues = []
-                for lu in role.get("utilities") or []:
-                    t_rel = (lu["tick"] - start_tick) / (64.0 * max(0.25, timescale))
-                    if -0.2 <= t_rel <= rec_wall_dur:
-                        cues.append({
-                            "t_start": max(0.0, t_rel - 0.3),
-                            "t_end": min(rec_wall_dur, t_rel + 1.3),
-                            "text": f"出手 {lu['sec']:.1f}s: {lu['kind_cn']} [{lu['style']}]",
-                        })
-
-                banner = f"[{role['role_tag']}] {pname} ({team}) | {map_name} R{round_num} ({start_sec:.0f}s-{end_sec:.0f}s)"
+                # Clean 1P POV without distracting timestamp popups so teammates focus purely on aim & pathing
+                banner = f"[{role['role_tag']}] {pname} ({team}) | {map_name} R{round_num}"
                 if self._capture_gdigrab(
                     ffmpeg, enc_args, font_part, "Counter-Strike 2", min(60, fps), rec_wall_dur,
                     banner, out_p,
                     use_desktop_direct=topmost_ok,
-                    throw_cues=cues,
+                    throw_cues=None,
                 ):
                     pov_files.append((pname, out_p))
                     recorded_files.append(out_p)

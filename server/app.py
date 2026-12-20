@@ -23,7 +23,9 @@ from config_manager import CS2ConfigManager
 from cs2_bridge import CS2SyncBridge
 from demo_service import parse_demo_file, scan_local_demos
 from dojo_manager import DojoPracticeManager
+from platform_importer import PlatformImportManager
 from review_manager import ReviewQueueManager
+from scouting_engine import OpponentScoutingEngine
 from tactic_cloner import build_round_team_blueprint, cluster_opening_defaults
 from tactic_exporter import FFmpegBatchRecorder, generate_practice_cfg
 
@@ -33,6 +35,8 @@ CFG_MGR = CS2ConfigManager(BASE_DIR, BRIDGE)
 CAM_PLANNER = ThirdPersonCameraPlanner(STATIC_DIR)
 REVIEW_MGR = ReviewQueueManager(DATA_DIR)
 DOJO = DojoPracticeManager(DATA_DIR, BRIDGE, cfg_manager=CFG_MGR)
+IMPORTER = PlatformImportManager(BASE_DIR, DATA_DIR, CACHE_DIR, UPLOAD_DIR)
+SCOUT = OpponentScoutingEngine(CACHE_DIR, STATIC_DIR, EXPORTS_DIR)
 RECORDER = FFmpegBatchRecorder(
     BRIDGE,
     EXPORTS_DIR,
@@ -193,36 +197,121 @@ class ScoutHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/tactics/team-packs":
-            packs = []
+            def _scan_tactic_dir(d: Path, demo_name: str):
+                mp4s = sorted(d.glob("*.mp4"), key=lambda p: p.name)
+                if not mp4s:
+                    return None
+                meta = {}
+                meta_f = d / "tactic_meta.json"
+                if meta_f.is_file():
+                    try:
+                        meta = json.loads(meta_f.read_text(encoding="utf-8-sig"))
+                    except Exception:
+                        meta = {}
+                six_v = ""
+                radar_v = ""
+                povs = []
+                for f in mp4s:
+                    if "6宫格" in f.name:
+                        six_v = str(f)
+                    elif "2D雷达" in f.name:
+                        radar_v = str(f)
+                    elif "_1P.mp4" in f.name:
+                        parts = f.stem.split("_")
+                        lbl = " ".join(parts[1:-1]) if len(parts) >= 3 else f.stem
+                        povs.append({"label": lbl, "filename": f.name, "path": str(f)})
+                return {
+                    "name": meta.get("tactic_name") or d.name,
+                    "tactic_name": meta.get("tactic_name") or d.name,
+                    "demo_name": meta.get("demo_name") or demo_name,
+                    "map_name": meta.get("map_name", ""),
+                    "round_num": meta.get("round_num", 0),
+                    "team": meta.get("team", ""),
+                    "created_at": meta.get("created_at", ""),
+                    "mtime": d.stat().st_mtime,
+                    "dir": str(d),
+                    "six_grid_video": six_v,
+                    "radar_video": radar_v,
+                    "pov_videos": povs,
+                }
+
+            demos_map = {}
+            all_packs = []
+            # 1. Clean two-level hierarchy: exports/tactic_packs/<demo>/<tactic>/
+            packs_root = EXPORTS_DIR / "tactic_packs"
+            if packs_root.exists():
+                for demo_dir in sorted(packs_root.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
+                    if not demo_dir.is_dir():
+                        continue
+                    for tac_dir in sorted(demo_dir.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
+                        if not tac_dir.is_dir():
+                            continue
+                        item = _scan_tactic_dir(tac_dir, demo_dir.name)
+                        if item:
+                            all_packs.append(item)
+                            demos_map.setdefault(item["demo_name"], []).append(item)
+            # 2. Backward compatibility for legacy exports/*_5人战术包_* folders (avoid duplicating migrated ones)
             if EXPORTS_DIR.exists():
+                seen_keys = {(p["map_name"], p["round_num"], p["team"], len(p["pov_videos"])) for p in all_packs if p["map_name"]}
                 for d in sorted(EXPORTS_DIR.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
                     if not d.is_dir() or "5人战术包" not in d.name:
                         continue
-                    mp4s = sorted(d.glob("*.mp4"), key=lambda p: p.name)
-                    if not mp4s:
-                        continue
-                    six_v = ""
-                    radar_v = ""
-                    povs = []
-                    for f in mp4s:
-                        if "6宫格" in f.name:
-                            six_v = str(f)
-                        elif "2D雷达" in f.name:
-                            radar_v = str(f)
-                        elif "_1P.mp4" in f.name:
-                            # e.g. 01_1号位_dev1ce133_1P.mp4 -> 1号位 dev1ce133
-                            stem = f.stem
-                            parts = stem.split("_")
-                            lbl = " ".join(parts[1:-1]) if len(parts) >= 3 else stem
-                            povs.append({"label": lbl, "path": str(f)})
-                    packs.append({
-                        "name": d.name,
-                        "dir": str(d),
-                        "six_grid_video": six_v,
-                        "radar_video": radar_v,
-                        "pov_videos": povs,
-                    })
-            self._send_json({"packs": packs[:20]})
+                    item = _scan_tactic_dir(d, "历史战术包")
+                    if item:
+                        # Skip legacy folder if same tactic already migrated into tactic_packs
+                        dup = any(d.name.startswith(f"{k[0]}_R{k[1]}_{k[2]}_") for k in seen_keys)
+                        if dup:
+                            continue
+                        all_packs.append(item)
+                        demos_map.setdefault(item["demo_name"], []).append(item)
+
+            demos_tree = [
+                {"demo_name": dn, "tactics": sorted(tlist, key=lambda x: x["mtime"], reverse=True)}
+                for dn, tlist in demos_map.items()
+            ]
+            self._send_json({"demos": demos_tree, "packs": all_packs[:30]})
+            return
+
+        if path == "/api/platforms/config":
+            self._send_json(IMPORTER.get_config(masked=True))
+            return
+
+        if path == "/api/platforms/scan":
+            map_f = qs.get("map", ["ALL"])[0]
+            q_str = qs.get("q", [""])[0]
+            items = IMPORTER.scan_all_sources(map_filter=map_f, query=q_str)
+            self._send_json({"items": items, "total": len(items)})
+            return
+
+        if path == "/api/platforms/import-status":
+            self._send_json(IMPORTER.get_job_status())
+            return
+
+        if path == "/api/scouting/players":
+            map_f = qs.get("map", ["ALL"])[0]
+            self._send_json(SCOUT.list_scoutable_players(map_name=map_f))
+            return
+
+        if path == "/api/scouting/image":
+            raw_p = qs.get("path", [""])[0]
+            if not raw_p:
+                self.send_error(HTTPStatus.NOT_FOUND, "Image Not Found")
+                return
+            try:
+                ip = Path(raw_p).resolve()
+                allowed_root = (EXPORTS_DIR / "scouting_cards").resolve()
+                if not str(ip).startswith(str(allowed_root)) or not ip.is_file():
+                    self.send_error(HTTPStatus.FORBIDDEN, "Forbidden")
+                    return
+                img_bytes = ip.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(img_bytes)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(img_bytes)
+            except Exception:
+                self.send_error(HTTPStatus.NOT_FOUND, "Image Not Found")
             return
 
         if path == "/api/tactics/preview-video":
@@ -664,11 +753,108 @@ class ScoutHandler(BaseHTTPRequestHandler):
                     freeze_end_tick=int(body.get("freeze_end_tick", 0)),
                     demo_id=str(body.get("demo_id", "")),
                     demo_filepath=str(body.get("demo_filepath", "")),
-                    include_6grid=bool(body.get("include_6grid", True)),
+                    include_6grid=bool(body.get("include_6grid", False)),
+                    tactic_name=str(body.get("tactic_name", "")),
                     fps=int(body.get("fps", 30)),
                     timescale=float(body.get("timescale", 1.0)),
                 )
                 self._send_json(res, status=200 if res.get("ok") else 400)
+            except Exception as e:
+                self._send_json({"ok": False, "error": str(e)}, status=400)
+            return
+
+        if path == "/api/tactics/team-packs/rename":
+            try:
+                body = self._read_json_body()
+                dir_p = Path(str(body.get("dir", ""))).resolve()
+                new_name = str(body.get("new_name", "")).strip()
+                if not new_name or not dir_p.is_dir() or not str(dir_p).startswith(str(EXPORTS_DIR.resolve())):
+                    self._send_json({"ok": False, "error": "无效的目录或名称"}, status=400)
+                    return
+                meta_f = dir_p / "tactic_meta.json"
+                meta = json.loads(meta_f.read_text(encoding="utf-8-sig")) if meta_f.is_file() else {}
+                meta["tactic_name"] = new_name
+                meta_f.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+                self._send_json({"ok": True, "tactic_name": new_name})
+            except Exception as e:
+                self._send_json({"ok": False, "error": str(e)}, status=400)
+            return
+
+        if path == "/api/tactics/team-packs/delete":
+            try:
+                import shutil
+                body = self._read_json_body()
+                dir_p = Path(str(body.get("dir", ""))).resolve()
+                exp_root = EXPORTS_DIR.resolve()
+                if not dir_p.is_dir() or not str(dir_p).startswith(str(exp_root)) or dir_p == exp_root or dir_p == (exp_root / "tactic_packs"):
+                    self._send_json({"ok": False, "error": "无效的战术目录"}, status=400)
+                    return
+                shutil.rmtree(dir_p)
+                self._send_json({"ok": True})
+            except Exception as e:
+                self._send_json({"ok": False, "error": str(e)}, status=400)
+            return
+
+        if path == "/api/platforms/config":
+            try:
+                body = self._read_json_body()
+                cfg = IMPORTER.save_config(body)
+                self._send_json({"ok": True, "config": cfg})
+            except Exception as e:
+                self._send_json({"ok": False, "error": str(e)}, status=400)
+            return
+
+        if path == "/api/platforms/query":
+            try:
+                body = self._read_json_body()
+                plat = str(body.get("platform", "pwa")).lower()
+                query = str(body.get("query", "")).strip()
+                map_f = str(body.get("map_filter", "ALL"))
+                limit = int(body.get("limit", 10))
+                if plat == "faceit":
+                    res = IMPORTER.query_faceit_matches(query, map_filter=map_f, limit=limit)
+                else:
+                    res = IMPORTER.query_pwa_matches(query, map_filter=map_f, limit=limit)
+                self._send_json(res)
+            except Exception as e:
+                self._send_json({"ok": False, "error": str(e)}, status=400)
+            return
+
+        if path == "/api/platforms/import-start":
+            try:
+                body = self._read_json_body()
+                res = IMPORTER.start_import_job(body.get("items") or [])
+                self._send_json(res, status=200 if res.get("ok") else 400)
+            except Exception as e:
+                self._send_json({"ok": False, "error": str(e)}, status=400)
+            return
+
+        if path == "/api/scouting/analyze":
+            try:
+                body = self._read_json_body()
+                map_name = str(body.get("map_name", "de_mirage"))
+                target_query = str(body.get("target_query", "")).strip()
+                demo_ids = body.get("demo_ids") or None
+                dossier = SCOUT.build_dossier(map_name=map_name, target_query=target_query, demo_ids=demo_ids)
+                self._send_json(dossier, status=200 if dossier.get("ok") else 400)
+            except Exception as e:
+                self._send_json({"ok": False, "error": str(e)}, status=400)
+            return
+
+        if path == "/api/scouting/card":
+            try:
+                body = self._read_json_body()
+                map_name = str(body.get("map_name", "de_mirage"))
+                target_query = str(body.get("target_query", "")).strip()
+                side = str(body.get("side", "T")).upper()
+                demo_ids = body.get("demo_ids") or None
+                dossier = body.get("dossier") or SCOUT.build_dossier(map_name=map_name, target_query=target_query, demo_ids=demo_ids)
+                if not dossier.get("ok"):
+                    self._send_json(dossier, status=400)
+                    return
+                png_path = SCOUT.render_briefing_card_png(dossier, side=side)
+                url = f"/api/scouting/image?path={urllib.parse.quote(str(png_path))}&t={int(time.time())}"
+                self._send_json({"ok": True, "path": str(png_path), "url": url})
             except Exception as e:
                 self._send_json({"ok": False, "error": str(e)}, status=400)
             return

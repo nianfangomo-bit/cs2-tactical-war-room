@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>CS2 TACTICAL WAR ROOM · 手枪局与路线复盘台</title>
-  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/styles.css?v=15" />
 </head>
 <body>
   <!-- Top Broadcast Command Bar -->
@@ -50,13 +50,16 @@
       <button class="btn btn-glass btn-sm" id="btnHudMode" title="隐藏全部 UI，仅保留 2D 小地图">
         小地图
       </button>
-      <button class="btn btn-accent btn-sm" id="btnOpenCloneModal" title="高频默认聚类 + 一键录制 5 人第一视角分工包与 6 宫格同步大片">
-        战术复刻
+      <button class="btn btn-primary btn-sm" id="btnOpenScoutModal" title="多平台 Demo 导入 + 多场同图对手侦察预测与队友简报图">
+        赛前侦察
+      </button>
+      <button class="btn btn-accent btn-sm" id="btnOpenCloneModal" title="战术视频库（按 Demo/战术分文件夹单人学习）与 5 人分工录制">
+        战术库
       </button>
       <button class="btn btn-glass btn-sm" id="btnOpenReviewModal" title="人工审核第三人称道具片段并切换避墙机位">
         审核 <span class="nav-badge hidden" id="reviewPendingBadge">0</span>
       </button>
-      <button class="btn btn-primary btn-sm" id="btnOpenDojoModal" title="个人道具积累库与 CS2 互动练习控制台">
+      <button class="btn btn-glass btn-sm" id="btnOpenDojoModal" title="个人道具积累库与 CS2 互动练习控制台">
         练习台
       </button>
       <button class="btn btn-glass btn-sm" id="btnCfgMgr" title="备份/恢复游戏原生 CFG，管理录制专用 CFG">
@@ -649,36 +652,82 @@
     </div>
   </div>
 
-  <!-- Modal: Team Tactic Cloner (Default Clustering + 5-Player 1P POV Pack + 6-Grid Synced Master) -->
+  <!-- Modal: Tactic Video Library & 5-Player Tactic Cloner (Two Clean Tabs) -->
   <div class="modal-backdrop hidden" id="cloneModal">
     <div class="modal modal-xl">
       <div class="modal-head">
         <div style="display:flex;align-items:center;gap:10px;">
-          <h3>一键复刻整队战术（5 人分工包）</h3>
-          <div class="segmented" id="cloneTeamGroup">
-            <button class="seg-btn active" data-team="T">进攻方 (T)</button>
-            <button class="seg-btn" data-team="CT">防守方 (CT)</button>
+          <h3>战术视频库与 5 人复刻</h3>
+          <div class="segmented" id="cloneMainTabs">
+            <button class="seg-btn active" data-ctab="library">战术视频库</button>
+            <button class="seg-btn" data-ctab="record">录制新战术</button>
           </div>
-          <select id="cloneEconFilter" class="select-sm">
-            <option value="all">全部回合</option>
-            <option value="pistol">仅手枪局</option>
-            <option value="full">长枪局</option>
-            <option value="force">强起/半起</option>
-            <option value="eco">ECO 局</option>
-          </select>
         </div>
         <button class="btn btn-xs btn-glass" id="btnCloseCloneModal">关闭</button>
       </div>
-      <div class="modal-body split-modal-body">
-        <!-- Left: Frequent Opening Default Clusters + Current Round -->
+
+      <!-- Tab 1: Dedicated Per-Demo / Per-Tactic Single-Player 1P Study Library -->
+      <div class="modal-body split-modal-body" id="cloneTabLibrary">
         <div class="split-left">
+          <div class="sc-label" style="margin-bottom:6px;">按 Demo / 战术分文件夹整理</div>
+          <div class="list-box flex-grow" id="cloneFolderTree">
+            <div class="empty-tip">暂无已录制战术视频，切换到「录制新战术」一键录制</div>
+          </div>
+        </div>
+
+        <div class="split-right" id="cloneStudyPane">
+          <div class="empty-tip" id="cloneLibEmpty" style="margin:auto;">
+            从左侧选择一个战术文件夹，点击任意选手即可全屏细看其独立第一视角，并一键定位原片发给队友。
+          </div>
+
+          <div id="cloneLibDetail" class="hidden" style="display:flex;flex-direction:column;gap:9px;height:100%;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+              <div>
+                <div class="sc-val" id="cloneLibTitle" style="font-size:14px;">-</div>
+                <div class="sc-sub" id="cloneLibSub">-</div>
+              </div>
+              <div style="display:flex;align-items:center;gap:6px;">
+                <div class="speed-group" id="cloneStudySpeed">
+                  <button class="speed-btn" data-rate="0.25">0.25x</button>
+                  <button class="speed-btn" data-rate="0.5">0.5x</button>
+                  <button class="speed-btn active" data-rate="1">1x</button>
+                </div>
+                <button class="btn btn-xs btn-primary" id="btnLocateCurrentPov">定位此人视频发队友</button>
+                <button class="btn btn-xs btn-glass" id="btnOpenCloneDir">打开战术文件夹</button>
+              </div>
+            </div>
+
+            <div class="dojo-controls-bar" id="clonePovTabs"></div>
+
+            <div class="review-video-wrap" id="cloneVideoWrap" style="max-height:440px;flex:1;">
+              <video id="clonePreviewVideo" controls playsinline></video>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 2: Record New 5-Player Tactic Pack -->
+      <div class="modal-body split-modal-body hidden" id="cloneTabRecord">
+        <div class="split-left">
+          <div class="local-dir-row" style="margin-bottom:6px;">
+            <div class="segmented" id="cloneTeamGroup" style="flex:1;">
+              <button class="seg-btn active" data-team="T" style="flex:1;">进攻方 T</button>
+              <button class="seg-btn" data-team="CT" style="flex:1;">防守方 CT</button>
+            </div>
+            <select id="cloneEconFilter" class="select-sm">
+              <option value="all">全部</option>
+              <option value="pistol">手枪局</option>
+              <option value="full">长枪局</option>
+              <option value="force">强起</option>
+              <option value="eco">ECO</option>
+            </select>
+          </div>
           <div class="sc-label" style="margin-bottom:6px;">高频默认自动聚类 &amp; 目标回合</div>
           <div class="list-box flex-grow" id="cloneClusterList">
             <div class="empty-tip">请先载入一个 Demo</div>
           </div>
         </div>
 
-        <!-- Right: 5-Player Role Breakdown + One-Click 5-POV / 6-Grid Recorder -->
         <div class="split-right">
           <div class="status-card">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
@@ -692,45 +741,204 @@
                 <span class="hint">~</span>
                 <input type="number" id="cloneEndSec" class="input-inline" style="width:52px;" value="22" min="4" max="120" />
                 <span class="hint">s</span>
-                <label class="opt-check" style="margin-left:4px;">
-                  <input type="checkbox" id="chkClone6Grid" checked /> 合成 6 宫格同步大片
-                </label>
               </div>
+            </div>
+            <div class="local-dir-row" style="margin-top:4px;align-items:center;">
+              <input type="text" id="cloneTacticName" class="input" placeholder="自定义战术文件夹名（如：R1_T_B区手枪局）" />
+              <label class="opt-check" title="可选：除 5 条独立第一视角外，额外合成一张 6 宫格展示合集">
+                <input type="checkbox" id="chkClone6Grid" /> 额外合成 6 宫格展示片
+              </label>
             </div>
           </div>
 
-          <div class="list-box" id="cloneRoleList" style="max-height:305px;">
+          <div class="list-box" id="cloneRoleList" style="max-height:310px;">
             <div class="empty-tip">暂无 5 人分工数据</div>
           </div>
 
           <div class="local-dir-row" style="flex-wrap:wrap;">
-            <button class="btn btn-primary" id="btnStartTeamClone" style="flex:1;">录制 5 人第一视角 + 6 宫格大片</button>
+            <button class="btn btn-primary" id="btnStartTeamClone" style="flex:1;">分别录制 5 人独立第一视角</button>
             <button class="btn btn-outline hidden" id="btnStopTeamClone">停止</button>
             <button class="btn btn-accent" id="btnImportPackToDojo">整队道具导入练习台</button>
-            <button class="btn btn-glass hidden" id="btnOpenCloneDir">打开目录</button>
+            <button class="btn btn-glass hidden" id="btnGoCloneLibrary">去视频库查看</button>
           </div>
           <div class="status-msg" id="cloneStatusMsg" style="margin-top:0;"></div>
+        </div>
+      </div>
+    </div>
+  </div>
 
-          <div id="cloneStudySection" class="hidden" style="display:flex;flex-direction:column;gap:7px;">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-              <select id="clonePackSelect" class="select-sm" style="max-width:290px;"></select>
-              <div class="speed-group" id="cloneStudySpeed">
-                <button class="speed-btn" data-rate="0.25">0.25x</button>
-                <button class="speed-btn" data-rate="0.5">0.5x</button>
-                <button class="speed-btn active" data-rate="1">1x</button>
+  <!-- Modal: Multi-Platform Demo Importer & Multi-Match Opponent Scouting Engine -->
+  <div class="modal-backdrop hidden" id="scoutModal">
+    <div class="modal modal-xl">
+      <div class="modal-head">
+        <div style="display:flex;align-items:center;gap:10px;">
+          <h3>多平台赛前对手侦察</h3>
+          <div class="segmented" id="scoutMainTabs">
+            <button class="seg-btn active" data-stab="dossier">对手预测与简报</button>
+            <button class="seg-btn" data-stab="import">多平台导入 Demo</button>
+          </div>
+        </div>
+        <button class="btn btn-xs btn-glass" id="btnCloseScoutModal">关闭</button>
+      </div>
+
+      <!-- Tab 1: Multi-Match Opponent Scouting & Prediction Dashboard -->
+      <div class="modal-body split-modal-body" id="scoutTabDossier">
+        <div class="split-left">
+          <div class="local-dir-row" style="margin-bottom:6px;">
+            <select id="scoutMapFilter" class="select-sm" style="flex:1;">
+              <option value="de_mirage">de_mirage</option>
+            </select>
+            <button class="btn btn-xs btn-glass" id="btnRefreshScoutPool">刷新</button>
+          </div>
+          <input type="text" id="scoutPlayerSearch" class="input" style="margin-bottom:6px;" placeholder="搜索对手昵称或 SteamID64..." />
+          <div class="list-box flex-grow" id="scoutPlayerList">
+            <div class="empty-tip">正在读取已解析 Demo 池...</div>
+          </div>
+        </div>
+
+        <div class="split-right" id="scoutResultPane">
+          <div class="empty-tip" id="scoutEmptyState" style="margin:auto;">
+            从左侧选择一位对手（支持跨 5~10 场同图 Demo 自动去重合并），生成大方向预测、常驻车队习惯与前 4 分反制简报图。
+          </div>
+
+          <div id="scoutDossierContent" class="hidden" style="display:flex;flex-direction:column;gap:10px;">
+            <div class="status-card" style="padding:10px 12px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                <div>
+                  <div class="sc-val" id="scoutTargetName" style="font-size:15px;">-</div>
+                  <div class="sc-sub" id="scoutTargetMeta">-</div>
+                </div>
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <div class="segmented" id="scoutSideGroup">
+                    <button class="seg-btn active" data-side="T">进攻端 T</button>
+                    <button class="seg-btn" data-side="CT">防守端 CT</button>
+                  </div>
+                  <button class="btn btn-sm btn-primary" id="btnGenScoutCard">刷新简报图</button>
+                  <button class="btn btn-sm btn-accent hidden" id="btnOpenScoutCardFile">定位简报图发队友</button>
+                </div>
               </div>
             </div>
-            <div class="dojo-controls-bar" id="clonePovTabs"></div>
-            <div class="review-video-wrap" id="cloneVideoWrap" style="max-height:310px;">
-              <video id="clonePreviewVideo" controls playsinline></video>
+
+            <!-- Inline Shareable PNG Briefing Card Preview -->
+            <div class="scout-card-preview hidden" id="scoutCardPreviewWrap">
+              <img id="scoutCardImg" alt="赛前对手简报图" />
             </div>
+
+            <!-- Economy-by-Side Direction Predictions -->
+            <div class="status-card">
+              <div class="sc-label">分经济大方向概率预测（手枪局 / 强起局 / 长枪局）</div>
+              <div id="scoutPredBars" class="scout-pred-list"></div>
+            </div>
+
+            <!-- Early 3-0 / 4-0 Snowball Counter-Strat Playbook -->
+            <div class="status-card">
+              <div class="sc-label">实战细节习惯 &amp; 前 4 分针对方案（抢 3:0 / 4:0）</div>
+              <div id="scoutPlaybookList" class="scout-playbook-list"></div>
+            </div>
+
+            <!-- Two-column bottom: Recurring Stack Teammates + Signature Opening Utilities -->
+            <div class="sync-status-grid">
+              <div class="status-card">
+                <div class="sc-label">常驻车队队友 &amp; 联动习惯（点击可切看该队友）</div>
+                <div id="scoutStackList" class="list-box" style="max-height:175px;"></div>
+              </div>
+              <div class="status-card">
+                <div class="sc-label">招牌开局道具 Top 4（可一键收藏进练习台）</div>
+                <div id="scoutUtilList" class="list-box" style="max-height:175px;"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 2: Multi-Platform Demo Importer (PWA / FACEIT / 5E / Local / URL) -->
+      <div class="modal-body hidden" id="scoutTabImport" style="flex:1;min-height:0;overflow-y:auto;">
+        <div class="status-card">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+            <div class="segmented" id="platSourceGroup">
+              <button class="seg-btn active" data-plat="pwa">完美世界 PWA</button>
+              <button class="seg-btn" data-plat="faceit">FACEIT</button>
+              <button class="seg-btn" data-plat="local">本机全平台扫描</button>
+              <button class="seg-btn" data-plat="url">直链批量下载</button>
+            </div>
+            <button class="btn btn-xs btn-glass" id="btnTogglePlatAuth">平台授权与目录设置</button>
+          </div>
+
+          <!-- Platform Query Bar -->
+          <div class="local-dir-row" id="platQueryBar" style="margin-top:6px;flex-wrap:wrap;">
+            <input type="text" id="platQueryInput" class="input" placeholder="输入 SteamID64 / 完美昵称 / FACEIT 昵称（如：PlayerID 或 7656119...）" />
+            <select id="platMapSelect" class="select-sm">
+              <option value="ALL">全部地图</option>
+              <option value="de_mirage">de_mirage</option>
+              <option value="de_inferno">de_inferno</option>
+              <option value="de_dust2">de_dust2</option>
+              <option value="de_ancient">de_ancient</option>
+              <option value="de_anubis">de_anubis</option>
+              <option value="de_nuke">de_nuke</option>
+              <option value="de_overpass">de_overpass</option>
+              <option value="de_vertigo">de_vertigo</option>
+              <option value="de_train">de_train</option>
+              <option value="de_cache">de_cache</option>
+            </select>
+            <select id="platLimitSelect" class="select-sm">
+              <option value="5">最近 5 场</option>
+              <option value="10" selected>最近 10 场</option>
+            </select>
+            <button class="btn btn-sm btn-primary" id="btnRunPlatQuery">查询 / 扫描</button>
+          </div>
+
+          <!-- Direct URL Batch Box (shown only when plat === 'url') -->
+          <div id="platUrlBox" class="hidden" style="margin-top:6px;">
+            <textarea id="platUrlsText" class="cfg-textarea" style="min-height:92px;" placeholder="每行粘贴一条 .dem / .dem.gz / .dem.bz2 / .zip 下载链接，自动下载解压并解析入库..."></textarea>
+          </div>
+
+          <!-- Authorized Platform Credentials (local gitignored data/platform_auth.json) -->
+          <div id="platAuthBox" class="hidden" style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border);display:flex;flex-direction:column;gap:6px;">
+            <div class="sync-status-grid">
+              <div class="rec-filter-row">
+                <span style="width:92px;">完美 Token</span>
+                <input type="password" id="inputPwaToken" class="input" placeholder="登录后浏览器 Cookie 中的 accessToken" />
+              </div>
+              <div class="rec-filter-row">
+                <span style="width:92px;">我的 SteamID</span>
+                <input type="text" id="inputPwaSteamId" class="input" placeholder="你的 17 位 SteamID64" />
+              </div>
+              <div class="rec-filter-row">
+                <span style="width:92px;">FACEIT Key</span>
+                <input type="password" id="inputFaceitKey" class="input" placeholder="developers.faceit.com 免费 API Key" />
+              </div>
+              <div class="rec-filter-row">
+                <span style="width:92px;">自定义目录</span>
+                <input type="text" id="inputCustomDemoDirs" class="input" placeholder="多个目录用分号隔开（自动扫描 C:\csgodemocache 等）" />
+              </div>
+            </div>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+              <span class="sc-sub" id="platAuthHint">仅保存在本机 data/platform_auth.json，已加入 .gitignore 绝不上传。</span>
+              <button class="btn btn-xs btn-primary" id="btnSavePlatAuth">保存配置</button>
+            </div>
+          </div>
+          <div class="status-msg" id="platQueryMsg"></div>
+        </div>
+
+        <div class="status-card" style="flex:1;min-height:220px;">
+          <div class="card-head">
+            <h3>待导入 Demo 列表 (<span id="platFoundCount">0</span>)</h3>
+            <div style="display:flex;gap:6px;">
+              <button class="btn btn-xs btn-glass" id="btnPlatSelectAll">全选</button>
+              <button class="btn btn-sm btn-primary" id="btnStartPlatImport">批量下载并解析入库</button>
+              <button class="btn btn-sm btn-accent hidden" id="btnGoScoutAfterImport">去侦察分析</button>
+            </div>
+          </div>
+          <div class="status-msg" id="platImportProgress" style="margin-top:0;margin-bottom:4px;"></div>
+          <div class="list-box flex-grow" id="platMatchList">
+            <div class="empty-tip">点击上方「查询 / 扫描」获取完美 / FACEIT 比赛或扫描本机 C:\csgodemocache、5EDemocache、已缓存对局</div>
           </div>
         </div>
       </div>
     </div>
   </div>
 
-  <script src="/radar.js?v=13"></script>
-  <script src="/app.js?v=13"></script>
+  <script src="/radar.js?v=15"></script>
+  <script src="/app.js?v=15"></script>
 </body>
 </html>

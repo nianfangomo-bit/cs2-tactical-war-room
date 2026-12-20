@@ -2774,6 +2774,9 @@
       const pTag = bp.is_pistol ? '手枪局' : bp.econ_label;
       $('cloneTargetTitle').textContent = `${bp.map_name.toUpperCase()} R${bp.round_num} ${pTag} · ${sideCn}`;
       $('cloneTargetMeta').textContent = `共 ${bp.roles.length} 名选手 · 时间窗内投掷 ${bp.total_utilities} 颗道具 · 胜方: ${bp.winner || '-'}`;
+      if ($('cloneTacticName')) {
+        $('cloneTacticName').value = `R${bp.round_num}_${cloneTeam}_${pTag}`;
+      }
 
       const box = $('cloneRoleList');
       box.innerHTML = '';
@@ -2870,15 +2873,35 @@
 
     let cloneSavedPacks = [];
     let clonePlayRate = 1.0;
+    let currentClonePack = null;
+    let currentSelectedPovPath = '';
 
-    const loadCloneVideoPath = (filePath) => {
+    const setCloneMainTab = (tabName) => {
+      document.querySelectorAll('#cloneMainTabs .seg-btn').forEach((b) =>
+        b.classList.toggle('active', b.dataset.ctab === tabName)
+      );
+      $('cloneTabLibrary').classList.toggle('hidden', tabName !== 'library');
+      $('cloneTabRecord').classList.toggle('hidden', tabName !== 'record');
+      if (tabName === 'record') {
+        refreshCloneClusters();
+      } else {
+        refreshSavedClonePacks();
+      }
+    };
+
+    document.querySelectorAll('#cloneMainTabs .seg-btn').forEach((btn) => {
+      btn.addEventListener('click', () => setCloneMainTab(btn.dataset.ctab));
+    });
+
+    const loadCloneVideoPath = (filePath, preserveTime = true) => {
       if (!filePath) return;
+      currentSelectedPovPath = filePath;
       const vid = $('clonePreviewVideo');
-      const prevTime = vid.currentTime || 0;
+      const prevTime = preserveTime ? (vid.currentTime || 0) : 0;
       vid.src = `/api/tactics/preview-video?path=${encodeURIComponent(filePath)}&t=${Date.now()}`;
       vid.onloadedmetadata = () => {
         vid.playbackRate = clonePlayRate;
-        if (prevTime > 0 && prevTime < vid.duration - 0.5) {
+        if (preserveTime && prevTime > 0 && prevTime < vid.duration - 0.5) {
           vid.currentTime = prevTime;
         }
       };
@@ -2886,27 +2909,33 @@
     };
 
     const renderClonePackStudy = (pack) => {
-      const sec = $('cloneStudySection');
+      currentClonePack = pack || null;
       if (!pack) {
-        sec.classList.add('hidden');
+        $('cloneLibEmpty').classList.remove('hidden');
+        $('cloneLibDetail').classList.add('hidden');
         return;
       }
-      sec.classList.remove('hidden');
+      $('cloneLibEmpty').classList.add('hidden');
+      $('cloneLibDetail').classList.remove('hidden');
       lastCloneOutputDir = pack.dir || lastCloneOutputDir;
-      $('btnOpenCloneDir').classList.toggle('hidden', !lastCloneOutputDir);
 
+      $('cloneLibTitle').textContent = pack.tactic_name || pack.name;
+      $('cloneLibSub').textContent = `${pack.demo_name || ''} · ${pack.pov_videos?.length || 0} 个独立第一视角${pack.six_grid_video ? ' · 含 6 宫格展示片' : ''}`;
+
+      // First-class individual 1P POVs first; optional 6-grid showcase quietly at the end
       const tabs = [];
-      if (pack.six_grid_video) tabs.push({ label: '6 宫格总览', path: pack.six_grid_video });
       for (const p of (pack.pov_videos || [])) {
-        tabs.push({ label: p.label, path: p.path });
+        tabs.push({ label: p.label, path: p.path, isSix: false });
       }
-      if (pack.radar_video) tabs.push({ label: '2D 全局雷达', path: pack.radar_video });
+      if (pack.six_grid_video) {
+        tabs.push({ label: '6 宫格展示', path: pack.six_grid_video, isSix: true });
+      }
 
       const tabBox = $('clonePovTabs');
       tabBox.innerHTML = '';
       tabs.forEach((t, idx) => {
         const b = document.createElement('button');
-        b.className = 'btn btn-xs ' + (idx === 0 ? 'btn-primary' : 'btn-glass');
+        b.className = 'btn btn-sm ' + (idx === 0 ? 'btn-primary' : (t.isSix ? 'btn-outline' : 'btn-glass'));
         b.textContent = t.label;
         b.addEventListener('click', () => {
           tabBox.querySelectorAll('button').forEach((x) => {
@@ -2915,14 +2944,12 @@
           });
           b.classList.remove('btn-glass');
           b.classList.add('btn-primary');
-          loadCloneVideoPath(t.path);
+          loadCloneVideoPath(t.path, true);
         });
         tabBox.appendChild(b);
       });
       if (tabs.length) {
-        const vid = $('clonePreviewVideo');
-        vid.currentTime = 0;
-        loadCloneVideoPath(tabs[0].path);
+        loadCloneVideoPath(tabs[0].path, false);
       }
     };
 
@@ -2931,25 +2958,79 @@
         const res = await fetch('/api/tactics/team-packs');
         const data = await res.json();
         cloneSavedPacks = data.packs || [];
-        const sel = $('clonePackSelect');
-        sel.innerHTML = '';
-        if (!cloneSavedPacks.length) {
-          $('cloneStudySection').classList.add('hidden');
+        const demos = data.demos || [];
+        const treeBox = $('cloneFolderTree');
+        if (!demos.length) {
+          treeBox.innerHTML = '<div class="empty-tip">暂无已录制战术视频，切换到「录制新战术」一键录制</div>';
+          renderClonePackStudy(null);
           return;
         }
-        cloneSavedPacks.forEach((pk, idx) => {
-          const opt = document.createElement('option');
-          opt.value = String(idx);
-          opt.textContent = `已录战术包: ${pk.name}`;
-          sel.appendChild(opt);
-        });
-        let pickIdx = 0;
+        let targetPack = null;
         if (selectDir) {
-          const fi = cloneSavedPacks.findIndex((p) => p.dir === selectDir);
-          if (fi >= 0) pickIdx = fi;
+          targetPack = cloneSavedPacks.find((p) => p.dir === selectDir) || null;
         }
-        sel.value = String(pickIdx);
-        renderClonePackStudy(cloneSavedPacks[pickIdx]);
+        if (!targetPack && currentClonePack) {
+          targetPack = cloneSavedPacks.find((p) => p.dir === currentClonePack.dir) || null;
+        }
+        if (!targetPack) targetPack = cloneSavedPacks[0];
+
+        treeBox.innerHTML = '';
+        for (const grp of demos) {
+          const gDiv = document.createElement('div');
+          gDiv.className = 'folder-group';
+          const hd = document.createElement('div');
+          hd.className = 'folder-demo-head';
+          hd.title = grp.demo_name;
+          hd.textContent = grp.demo_name;
+          gDiv.appendChild(hd);
+
+          for (const tac of grp.tactics || []) {
+            const row = document.createElement('div');
+            row.className = 'review-item' + (targetPack && targetPack.dir === tac.dir ? ' active' : '');
+            row.innerHTML = `
+              <div class="util-top">
+                <strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${tac.tactic_name || tac.name}</strong>
+                <span class="occ-pill ok">${(tac.pov_videos || []).length} 人</span>
+              </div>
+              <div class="util-bottom">
+                <span class="kill-meta">${tac.map_name ? `${tac.map_name} · ` : ''}${tac.created_at || ''}</span>
+                <div class="util-btn-group">
+                  <button class="btn btn-xs btn-glass btn-tac-ren">改名</button>
+                  <button class="btn btn-xs btn-glass btn-tac-del">删</button>
+                </div>
+              </div>
+            `;
+            row.addEventListener('click', (e) => {
+              if (e.target.closest('button')) return;
+              treeBox.querySelectorAll('.review-item').forEach((el) => el.classList.remove('active'));
+              row.classList.add('active');
+              renderClonePackStudy(tac);
+            });
+            row.querySelector('.btn-tac-ren').addEventListener('click', async () => {
+              const next = prompt('修改战术名称：', tac.tactic_name || tac.name);
+              if (!next || !next.trim()) return;
+              await fetch('/api/tactics/team-packs/rename', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ dir: tac.dir, new_name: next.trim() }),
+              });
+              refreshSavedClonePacks(tac.dir);
+            });
+            row.querySelector('.btn-tac-del').addEventListener('click', async () => {
+              if (!confirm(`确定删除战术文件夹「${tac.tactic_name || tac.name}」？`)) return;
+              await fetch('/api/tactics/team-packs/delete', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ dir: tac.dir }),
+              });
+              currentClonePack = null;
+              refreshSavedClonePacks();
+            });
+            gDiv.appendChild(row);
+          }
+          treeBox.appendChild(gDiv);
+        }
+        renderClonePackStudy(targetPack);
       } catch (e) {}
     };
 
@@ -2962,7 +3043,7 @@
         $('btnStopTeamClone').classList.toggle('hidden', !st.running);
         if (st.output_dir && st.done) {
           lastCloneOutputDir = st.output_dir;
-          $('btnOpenCloneDir').classList.remove('hidden');
+          $('btnGoCloneLibrary').classList.remove('hidden');
         }
         if (!st.running && clonePollTimer) {
           clearInterval(clonePollTimer);
@@ -2978,12 +3059,17 @@
       $('cloneModal').classList.remove('hidden');
       const curR = getActiveRound();
       if (curR) cloneSelectedRound = curR.round;
-      refreshCloneClusters();
-      refreshSavedClonePacks();
+      setCloneMainTab('library');
     });
-    $('clonePackSelect').addEventListener('change', () => {
-      const idx = Number($('clonePackSelect').value || 0);
-      renderClonePackStudy(cloneSavedPacks[idx]);
+    $('btnGoCloneLibrary').addEventListener('click', () => setCloneMainTab('library'));
+    $('btnLocateCurrentPov').addEventListener('click', async () => {
+      const targetP = currentSelectedPovPath || lastCloneOutputDir;
+      if (!targetP) return;
+      await fetch('/api/tactics/open-dir', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: targetP }),
+      });
     });
     document.querySelectorAll('#cloneStudySpeed .speed-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -3024,9 +3110,10 @@
         $('cloneStatusMsg').classList.add('err');
         return;
       }
-      $('cloneStatusMsg').textContent = '正在启动 5 人第一视角战术包录制...';
+      const tacName = $('cloneTacticName') ? $('cloneTacticName').value.trim() : '';
+      $('cloneStatusMsg').textContent = '正在启动 5 人独立第一视角录制...';
       $('cloneStatusMsg').classList.remove('err');
-      $('btnOpenCloneDir').classList.add('hidden');
+      $('btnGoCloneLibrary').classList.add('hidden');
       const res = await fetch('/api/tactics/team-clone-start', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -3041,6 +3128,7 @@
           demo_id: demo.id,
           demo_filepath: demo.filepath,
           include_6grid: $('chkClone6Grid').checked,
+          tactic_name: tacName,
           fps: 30,
           timescale: 1.0,
         }),
@@ -3094,6 +3182,479 @@
         $('cloneStatusMsg').textContent = data.error || '导入失败';
         $('cloneStatusMsg').classList.add('err');
       }
+    });
+
+    // =========================================================================
+    // Multi-Platform Demo Importer & Multi-Match Opponent Scouting Engine
+    // =========================================================================
+    let scoutPoolPlayers = [];
+    let scoutCurrentDossier = null;
+    let scoutSide = 'T';
+    let scoutLastCardPath = '';
+    let platSource = 'pwa';
+    let platFoundItems = [];
+    let platPollTimer = null;
+
+    const setScoutMainTab = (tabName) => {
+      document.querySelectorAll('#scoutMainTabs .seg-btn').forEach((b) =>
+        b.classList.toggle('active', b.dataset.stab === tabName)
+      );
+      $('scoutTabDossier').classList.toggle('hidden', tabName !== 'dossier');
+      $('scoutTabImport').classList.toggle('hidden', tabName !== 'import');
+      if (tabName === 'dossier') {
+        refreshScoutPool();
+      } else {
+        loadPlatConfig();
+      }
+    };
+
+    document.querySelectorAll('#scoutMainTabs .seg-btn').forEach((btn) => {
+      btn.addEventListener('click', () => setScoutMainTab(btn.dataset.stab));
+    });
+
+    const generateScoutCard = async () => {
+      if (!scoutCurrentDossier) return;
+      $('btnGenScoutCard').disabled = true;
+      $('btnGenScoutCard').textContent = '生成中...';
+      try {
+        const res = await fetch('/api/scouting/card', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            map_name: scoutCurrentDossier.map_name,
+            target_query: scoutCurrentDossier.target.steamid || scoutCurrentDossier.target.name,
+            side: scoutSide,
+            dossier: scoutCurrentDossier,
+          }),
+        });
+        const data = await res.json();
+        if (data.ok && data.url) {
+          scoutLastCardPath = data.path || '';
+          $('scoutCardImg').src = data.url;
+          $('scoutCardPreviewWrap').classList.remove('hidden');
+          $('btnOpenScoutCardFile').classList.toggle('hidden', !scoutLastCardPath);
+        }
+      } finally {
+        $('btnGenScoutCard').disabled = false;
+        $('btnGenScoutCard').textContent = '刷新简报图';
+      }
+    };
+
+    const renderScoutDossierView = () => {
+      const d = scoutCurrentDossier;
+      if (!d || !d.ok) {
+        $('scoutEmptyState').classList.remove('hidden');
+        $('scoutDossierContent').classList.add('hidden');
+        return;
+      }
+      $('scoutEmptyState').classList.add('hidden');
+      $('scoutDossierContent').classList.remove('hidden');
+
+      const t = d.target;
+      $('scoutTargetName').textContent = `${t.name}  (${d.map_cn || d.map_name})`;
+      $('scoutTargetMeta').textContent = `SteamID: ${t.steamid} · ${t.matches_count} 场去重 / ${t.total_rounds} 回合 · ${t.stack_size} 人车队 · 胜率 ${t.win_rate_pct}%`;
+
+      // Render economy direction bars for selected side
+      const sidePreds = (d.predictions && d.predictions[scoutSide]) || {};
+      const predBox = $('scoutPredBars');
+      predBox.innerHTML = '';
+      for (const ek of ['pistol', 'force', 'full', 'eco']) {
+        const cell = sidePreds[ek];
+        if (!cell || cell.n <= 0) continue;
+        const pA = cell.macro_probs?.['A区'] || 0;
+        const pM = cell.macro_probs?.['中路'] || 0;
+        const pB = cell.macro_probs?.['B区'] || 0;
+        const confCls = cell.confidence === '高' ? 'ok' : (cell.confidence === '中' ? 'warn' : '');
+        const row = document.createElement('div');
+        row.className = 'scout-pred-row';
+        row.innerHTML = `
+          <div class="scout-pred-head">
+            <div><strong>${cell.econ_label}</strong> <span class="hint">(n=${cell.n})</span> · ${cell.prediction_headline}</div>
+            <span class="occ-pill ${confCls}">置信度:${cell.confidence}</span>
+          </div>
+          <div class="scout-bar-track">
+            ${pA > 0 ? `<div class="scout-bar-seg seg-a" style="width:${pA}%">${pA >= 12 ? `A区 ${pA}%` : ''}</div>` : ''}
+            ${pM > 0 ? `<div class="scout-bar-seg seg-mid" style="width:${pM}%">${pM >= 12 ? `中路 ${pM}%` : ''}</div>` : ''}
+            ${pB > 0 ? `<div class="scout-bar-seg seg-b" style="width:${pB}%">${pB >= 12 ? `B区 ${pB}%` : ''}</div>` : ''}
+          </div>
+        `;
+        predBox.appendChild(row);
+      }
+
+      // Render R1-R4 snowball playbook
+      const pbBox = $('scoutPlaybookList');
+      const pbList = (d.details?.snowball_by_side?.[scoutSide]) || d.details?.snowball_playbook || [];
+      pbBox.innerHTML = pbList.length
+        ? pbList.map((txt, i) => `<div class="scout-playbook-item"><strong>#${i + 1}</strong> ${txt}</div>`).join('')
+        : '<div class="empty-tip">暂无针对建议</div>';
+
+      // Render recurring stack teammates (clickable to pivot!)
+      const stBox = $('scoutStackList');
+      const mates = d.stack_teammates || [];
+      if (!mates.length) {
+        stBox.innerHTML = '<div class="empty-tip">单排样本，未检测到常驻车队队友</div>';
+      } else {
+        stBox.innerHTML = '';
+        for (const m of mates) {
+          const item = document.createElement('div');
+          item.className = 'review-item';
+          item.innerHTML = `
+            <div class="util-top">
+              <strong>${m.name}</strong>
+              <span class="occ-pill ${m.is_stack ? 'ok' : ''}">${m.shared_matches}场 · 同步${Math.round(m.duo_sync_pct)}%</span>
+            </div>
+            <div class="util-bottom">
+              <span class="kill-meta">T常走:${m.t_pref_zone} | CT常守:${m.ct_pref_zone} | 前压${Math.round(m.ct_push_pct)}%</span>
+            </div>
+          `;
+          item.addEventListener('click', () => analyzeScoutTarget(d.map_name, m.steamid || m.name));
+          stBox.appendChild(item);
+        }
+      }
+
+      // Render signature opening utilities (with 1-click bookmark into Dojo!)
+      const uBox = $('scoutUtilList');
+      const utils = d.details?.signature_utilities || [];
+      if (!utils.length) {
+        uBox.innerHTML = '<div class="empty-tip">暂无高频开局道具</div>';
+      } else {
+        uBox.innerHTML = '';
+        for (const u of utils) {
+          const row = document.createElement('div');
+          row.className = 'review-item';
+          row.innerHTML = `
+            <div class="util-top">
+              <strong>${u.team} ${u.zone} ${u.kind_cn} (${u.style})</strong>
+              <span class="occ-pill warn">×${u.use_count}</span>
+            </div>
+            <div class="util-bottom">
+              <span class="kill-meta">${u.thrower} · R${u.round_num} ${u.sec}s</span>
+              <button class="btn btn-xs btn-glass btn-scout-save-u">收藏练习</button>
+            </div>
+          `;
+          const sbtn = row.querySelector('.btn-scout-save-u');
+          sbtn.addEventListener('click', async () => {
+            const resp = await fetch('/api/dojo/library/add', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                map_name: d.map_name,
+                name: `${d.map_name.replace('de_', '').toUpperCase()} ${u.zone}${u.kind_cn} (${u.style})`,
+                group_tag: `侦察:${t.name}`,
+                ...u,
+              }),
+            });
+            const jr = await resp.json();
+            if (jr.ok) {
+              sbtn.textContent = '已藏';
+              sbtn.classList.add('btn-primary');
+              sbtn.classList.remove('btn-glass');
+            }
+          });
+          uBox.appendChild(row);
+        }
+      }
+
+      generateScoutCard();
+    };
+
+    const analyzeScoutTarget = async (mapName, targetQuery) => {
+      if (!targetQuery) return;
+      $('scoutEmptyState').classList.add('hidden');
+      $('scoutDossierContent').classList.remove('hidden');
+      $('scoutTargetName').textContent = `正在多场聚合分析 ${targetQuery}...`;
+      try {
+        const res = await fetch('/api/scouting/analyze', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ map_name: mapName, target_query: targetQuery }),
+        });
+        const data = await res.json();
+        if (data.ok) {
+          scoutCurrentDossier = data;
+          renderScoutDossierView();
+        } else {
+          $('scoutTargetName').textContent = data.error || '分析失败';
+        }
+      } catch (e) {
+        $('scoutTargetName').textContent = `分析出错: ${e}`;
+      }
+    };
+
+    const renderScoutPlayerList = () => {
+      const mapVal = $('scoutMapFilter').value || 'de_mirage';
+      const q = ($('scoutPlayerSearch').value || '').trim().toLowerCase();
+      const box = $('scoutPlayerList');
+      const filtered = scoutPoolPlayers.filter((p) => {
+        if (mapVal !== 'ALL' && !(p.maps && p.maps[mapVal])) return false;
+        if (!q) return true;
+        return (p.name || '').toLowerCase().includes(q) || (p.steamid || '').includes(q);
+      });
+      if (!filtered.length) {
+        box.innerHTML = '<div class="empty-tip">当前地图暂无匹配对手，可切到「多平台导入 Demo」拉取对局</div>';
+        return;
+      }
+      box.innerHTML = '';
+      for (const p of filtered.slice(0, 60)) {
+        const mCnt = mapVal === 'ALL' ? p.total_matches : (p.maps?.[mapVal] || 1);
+        const isAct = scoutCurrentDossier && scoutCurrentDossier.target?.steamid === p.steamid;
+        const div = document.createElement('div');
+        div.className = 'review-item' + (isAct ? ' active' : '');
+        div.innerHTML = `
+          <div class="util-top">
+            <strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${p.name}</strong>
+            <span class="occ-pill ${mCnt >= 2 ? 'ok' : ''}">${mCnt} 场</span>
+          </div>
+          <div class="util-bottom">
+            <span class="kill-meta">${p.steamid} · ${p.total_rounds} 回合</span>
+          </div>
+        `;
+        div.addEventListener('click', () => {
+          box.querySelectorAll('.review-item').forEach((el) => el.classList.remove('active'));
+          div.classList.add('active');
+          const useMap = mapVal === 'ALL' ? Object.keys(p.maps || {})[0] || 'de_mirage' : mapVal;
+          analyzeScoutTarget(useMap, p.steamid);
+        });
+        box.appendChild(div);
+      }
+    };
+
+    const refreshScoutPool = async () => {
+      try {
+        const res = await fetch('/api/scouting/players?map=ALL');
+        const data = await res.json();
+        scoutPoolPlayers = data.players || [];
+        const sel = $('scoutMapFilter');
+        const prev = sel.value;
+        sel.innerHTML = '';
+        for (const m of (data.maps || ['de_mirage'])) {
+          const opt = document.createElement('option');
+          opt.value = m;
+          opt.textContent = m;
+          sel.appendChild(opt);
+        }
+        if ([...sel.options].some((o) => o.value === prev)) sel.value = prev;
+        else if ([...sel.options].some((o) => o.value === 'de_mirage')) sel.value = 'de_mirage';
+        renderScoutPlayerList();
+
+        // Auto-select top multi-match player on first open
+        if (!scoutCurrentDossier && scoutPoolPlayers.length) {
+          const mapVal = sel.value || 'de_mirage';
+          const firstP = scoutPoolPlayers.find((p) => p.maps && p.maps[mapVal]) || scoutPoolPlayers[0];
+          if (firstP) analyzeScoutTarget(mapVal, firstP.steamid);
+        }
+      } catch (e) {}
+    };
+
+    $('btnOpenScoutModal').addEventListener('click', () => {
+      $('scoutModal').classList.remove('hidden');
+      setScoutMainTab('dossier');
+    });
+    $('btnCloseScoutModal').addEventListener('click', () => $('scoutModal').classList.add('hidden'));
+    $('btnRefreshScoutPool').addEventListener('click', refreshScoutPool);
+    $('scoutMapFilter').addEventListener('change', () => {
+      renderScoutPlayerList();
+    });
+    $('scoutPlayerSearch').addEventListener('input', renderScoutPlayerList);
+
+    document.querySelectorAll('#scoutSideGroup .seg-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        scoutSide = btn.dataset.side;
+        document.querySelectorAll('#scoutSideGroup .seg-btn').forEach((b) =>
+          b.classList.toggle('active', b.dataset.side === scoutSide)
+        );
+        renderScoutDossierView();
+      });
+    });
+    $('btnGenScoutCard').addEventListener('click', generateScoutCard);
+    $('btnOpenScoutCardFile').addEventListener('click', async () => {
+      if (!scoutLastCardPath) return;
+      await fetch('/api/tactics/open-dir', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: scoutLastCardPath }),
+      });
+    });
+
+    // Multi-Platform Importer Tab Logic
+    const loadPlatConfig = async () => {
+      try {
+        const res = await fetch('/api/platforms/config');
+        const cfg = await res.json();
+        $('inputPwaSteamId').value = cfg.pwa_steamid || '';
+        $('inputCustomDemoDirs').value = (cfg.custom_dirs || []).join('; ');
+        $('platAuthHint').textContent =
+          `完美Token: ${cfg.has_pwa_token ? '已保存(' + cfg.pwa_token_masked + ')' : '未配置'} | ` +
+          `FACEIT Key: ${cfg.has_faceit_key ? '已保存(' + cfg.faceit_key_masked + ')' : '未配置'} | ` +
+          `本机完美目录: ${cfg.pwa_cache_dir}`;
+      } catch (e) {}
+    };
+
+    $('btnTogglePlatAuth').addEventListener('click', () => {
+      $('platAuthBox').classList.toggle('hidden');
+      loadPlatConfig();
+    });
+
+    $('btnSavePlatAuth').addEventListener('click', async () => {
+      const payload = {
+        pwa_steamid: $('inputPwaSteamId').value.trim(),
+        custom_dirs: $('inputCustomDemoDirs').value.split(';').map((s) => s.trim()).filter(Boolean),
+      };
+      if ($('inputPwaToken').value.trim()) payload.pwa_token = $('inputPwaToken').value.trim();
+      if ($('inputFaceitKey').value.trim()) payload.faceit_api_key = $('inputFaceitKey').value.trim();
+      const res = await fetch('/api/platforms/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (data.ok) {
+        $('inputPwaToken').value = '';
+        $('inputFaceitKey').value = '';
+        $('platQueryMsg').textContent = '平台授权与目录配置已加密保存至本机。';
+        $('platQueryMsg').classList.remove('err');
+        loadPlatConfig();
+      }
+    });
+
+    document.querySelectorAll('#platSourceGroup .seg-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        platSource = btn.dataset.plat;
+        document.querySelectorAll('#platSourceGroup .seg-btn').forEach((b) =>
+          b.classList.toggle('active', b.dataset.plat === platSource)
+        );
+        $('platUrlBox').classList.toggle('hidden', platSource !== 'url');
+        $('platQueryBar').classList.toggle('hidden', platSource === 'url');
+      });
+    });
+
+    const renderPlatMatchList = (items) => {
+      platFoundItems = items || [];
+      $('platFoundCount').textContent = platFoundItems.length;
+      const box = $('platMatchList');
+      if (!platFoundItems.length) {
+        box.innerHTML = '<div class="empty-tip">未找到匹配的 Demo</div>';
+        return;
+      }
+      box.innerHTML = '';
+      platFoundItems.forEach((it, idx) => {
+        it._checked = true;
+        const row = document.createElement('label');
+        row.className = 'rec-clip-row';
+        const srcTag = it.source || (it.platform ? it.platform.toUpperCase() : 'Demo');
+        const mapTxt = it.map_name || it.map || '-';
+        const title = it.filename || it.match_id || it.url || `Demo #${idx + 1}`;
+        const sub = it.score ? `比分 ${it.score} · ${it.time || ''}` : (it.size_mb ? `${it.size_mb} MB` : (it.demo_id ? '已解析缓存' : ''));
+        row.innerHTML = `
+          <div class="rec-clip-left">
+            <input type="checkbox" checked />
+            <span class="occ-pill">${srcTag}</span>
+            <strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${title}</strong>
+          </div>
+          <span class="hint" style="font-family:var(--mono);flex-shrink:0;">${mapTxt} · ${sub}</span>
+        `;
+        row.querySelector('input').addEventListener('change', (e) => {
+          it._checked = e.target.checked;
+        });
+        box.appendChild(row);
+      });
+    };
+
+    $('btnRunPlatQuery').addEventListener('click', async () => {
+      const q = $('platQueryInput').value.trim();
+      const mapF = $('platMapSelect').value || 'ALL';
+      const limit = Number($('platLimitSelect').value || 10);
+      $('platQueryMsg').textContent = platSource === 'local' ? '正在扫描本机所有平台 Demo 目录...' : `正在查询 ${platSource.toUpperCase()} 比赛记录...`;
+      $('platQueryMsg').classList.remove('err');
+
+      if (platSource === 'local') {
+        const res = await fetch(`/api/platforms/scan?map=${encodeURIComponent(mapF)}&q=${encodeURIComponent(q)}`);
+        const data = await res.json();
+        renderPlatMatchList(data.items || []);
+        $('platQueryMsg').textContent = `扫描完成：共找到 ${(data.items || []).length} 场去重对局（含完美/5E/官匹/已解析缓存）。`;
+        return;
+      }
+
+      const res = await fetch('/api/platforms/query', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ platform: platSource, query: q, map_filter: mapF, limit }),
+      });
+      const data = await res.json();
+      if (data.ok) {
+        renderPlatMatchList(data.matches || []);
+        $('platQueryMsg').textContent = `已查到 ${(data.matches || []).length} 场符合条件的对局，勾选后点击「批量下载并解析入库」。`;
+      } else {
+        $('platQueryMsg').textContent = data.error || '查询失败';
+        $('platQueryMsg').classList.add('err');
+        if (data.needs_auth) $('platAuthBox').classList.remove('hidden');
+        if (data.local_matches && data.local_matches.length) {
+          renderPlatMatchList(data.local_matches);
+        }
+      }
+    });
+
+    $('btnPlatSelectAll').addEventListener('click', () => {
+      platFoundItems.forEach((it) => { it._checked = true; });
+      $('platMatchList').querySelectorAll('input[type="checkbox"]').forEach((c) => { c.checked = true; });
+    });
+
+    const pollPlatImport = async () => {
+      try {
+        const res = await fetch('/api/platforms/import-status');
+        const st = await res.json();
+        $('platImportProgress').textContent = st.running
+          ? `导入中 (${st.current}/${st.total}): ${st.current_label}`
+          : (st.done ? `导入完成：成功入库 ${(st.imported_demo_ids || []).length} 场${(st.errors || []).length ? `（${st.errors.length} 条跳过）` : ''}` : '');
+        if (!st.running && platPollTimer) {
+          clearInterval(platPollTimer);
+          platPollTimer = null;
+          if ((st.imported_demo_ids || []).length > 0) {
+            $('btnGoScoutAfterImport').classList.remove('hidden');
+          }
+        }
+      } catch (e) {}
+    };
+
+    $('btnStartPlatImport').addEventListener('click', async () => {
+      let items = [];
+      if (platSource === 'url') {
+        const urls = ($('platUrlsText').value || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+        items = urls.map((u) => ({ type: 'url', url: u, platform: 'url' }));
+      } else {
+        items = platFoundItems.filter((x) => x._checked).map((x) => {
+          if (x.demo_url) return { type: 'url', url: x.demo_url, filename: x.filename || `${x.match_id || 'match'}.dem`, platform: x.platform || platSource };
+          if (x.filepath && !x.demo_id) return { type: 'local_path', path: x.filepath };
+          if (x.demo_id) return { type: 'cached', demo_id: x.demo_id };
+          return { type: 'local_path', path: x.filepath || '' };
+        }).filter((x) => x.url || x.path || x.demo_id);
+      }
+      if (!items.length) {
+        $('platImportProgress').textContent = '请先查询/扫描并勾选至少 1 条 Demo（或在直链框粘贴下载链接）';
+        $('platImportProgress').classList.add('err');
+        return;
+      }
+      $('platImportProgress').classList.remove('err');
+      $('btnGoScoutAfterImport').classList.add('hidden');
+      const res = await fetch('/api/platforms/import-start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ items }),
+      });
+      const data = await res.json();
+      if (!data.ok) {
+        $('platImportProgress').textContent = data.error || '启动导入失败';
+        $('platImportProgress').classList.add('err');
+        return;
+      }
+      if (platPollTimer) clearInterval(platPollTimer);
+      platPollTimer = setInterval(pollPlatImport, 900);
+      pollPlatImport();
+    });
+
+    $('btnGoScoutAfterImport').addEventListener('click', () => {
+      scoutCurrentDossier = null;
+      setScoutMainTab('dossier');
     });
   }
 
@@ -3197,6 +3758,11 @@
       $('btnOpenDojoModal').click();
     } else if (directModal === 'clone') {
       $('btnOpenCloneModal').click();
+    } else if (directModal === 'scout') {
+      $('btnOpenScoutModal').click();
+    } else if (directModal === 'scout_import') {
+      $('scoutModal').classList.remove('hidden');
+      document.querySelector('#scoutMainTabs [data-stab="import"]')?.click();
     }
   }
 
