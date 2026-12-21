@@ -41,30 +41,32 @@ MAP_CN: Dict[str, str] = {
 #   site_anchor: preferred macro center on radar overlay
 MAP_ZONES: Dict[str, List[Dict[str, Any]]] = {
     "de_mirage": [
-        # B区
+        # B区 (B Apps upper floor z ~ -80..-120; Underpass below is z ~ -368..-220)
         {"macro": "B区", "name": "B包点", "cx": 0.22, "cy": 0.25, "rx": 0.09, "ry": 0.08, "ct_push": False},
-        {"macro": "B区", "name": "B小/猫道", "cx": 0.42, "cy": 0.33, "rx": 0.09, "ry": 0.06, "ct_push": False, "z_min": -215.0},
+        {"macro": "B区", "name": "B小/猫道", "cx": 0.42, "cy": 0.33, "rx": 0.09, "ry": 0.06, "ct_push": False, "z_min": -205.0},
         {"macro": "B区", "name": "超市/B门", "cx": 0.23, "cy": 0.41, "rx": 0.08, "ry": 0.08, "ct_push": False},
-        {"macro": "B区", "name": "B二楼", "cx": 0.49, "cy": 0.20, "rx": 0.10, "ry": 0.06, "ct_push": True},
-        {"macro": "B区", "name": "B二楼外/侧道", "cx": 0.69, "cy": 0.19, "rx": 0.10, "ry": 0.08, "ct_push": True},
-        # 中路
+        {"macro": "B区", "name": "B二楼", "cx": 0.49, "cy": 0.20, "rx": 0.11, "ry": 0.06, "ct_push": True, "z_min": -185.0},
+        {"macro": "B区", "name": "B二楼外/侧道", "cx": 0.69, "cy": 0.16, "rx": 0.09, "ry": 0.055, "ct_push": True, "z_min": -220.0},
+        # 中路 (Underpass z ~ -368..-220; Connector z ~ -168..-240, below A Stairs z ~ -60..-100)
         {"macro": "中路", "name": "中路/VIP", "cx": 0.39, "cy": 0.46, "rx": 0.06, "ry": 0.06, "ct_push": False},
         {"macro": "中路", "name": "中路/下中", "cx": 0.48, "cy": 0.47, "rx": 0.05, "ry": 0.05, "ct_push": False, "z_max": -200.0},
-        {"macro": "中路", "name": "中路/连接", "cx": 0.49, "cy": 0.56, "rx": 0.05, "ry": 0.06, "ct_push": False},
+        {"macro": "中路", "name": "中路/连接", "cx": 0.49, "cy": 0.56, "rx": 0.05, "ry": 0.06, "ct_push": False, "z_max": -125.0},
         {"macro": "中路", "name": "中路/梯子房", "cx": 0.39, "cy": 0.56, "rx": 0.05, "ry": 0.06, "ct_push": False},
-        {"macro": "中路", "name": "中路/下水道", "cx": 0.45, "cy": 0.36, "rx": 0.06, "ry": 0.08, "ct_push": True, "z_max": -215.0},
+        {"macro": "中路", "name": "中路/下水道", "cx": 0.45, "cy": 0.33, "rx": 0.07, "ry": 0.11, "ct_push": True, "z_max": -205.0},
         {"macro": "中路", "name": "中路/中远", "cx": 0.60, "cy": 0.45, "rx": 0.08, "ry": 0.07, "ct_push": True},
-        {"macro": "中路", "name": "中路/匪口", "cx": 0.71, "cy": 0.44, "rx": 0.08, "ry": 0.09, "ct_push": True},
+        {"macro": "中路", "name": "中路/匪口", "cx": 0.71, "cy": 0.41, "rx": 0.09, "ry": 0.11, "ct_push": True},
         {"macro": "中路", "name": "匪家/待命", "cx": 0.87, "cy": 0.36, "rx": 0.06, "ry": 0.10, "ct_push": False, "is_spawn": True},
-        # A区
+        # A区 (A Stairs & Palace upper z ~ -40..-100; Under Palace ground z ~ -168)
+        {"macro": "A区", "name": "A跳台/楼梯", "cx": 0.54, "cy": 0.62, "rx": 0.055, "ry": 0.055, "ct_push": False, "z_min": -125.0},
         {"macro": "A区", "name": "拱门/警家", "cx": 0.43, "cy": 0.63, "rx": 0.07, "ry": 0.06, "ct_push": False},
         {"macro": "A区", "name": "警家/CT出生", "cx": 0.30, "cy": 0.70, "rx": 0.06, "ry": 0.09, "ct_push": False, "is_spawn": True},
         {"macro": "A区", "name": "警家/票亭", "cx": 0.42, "cy": 0.78, "rx": 0.07, "ry": 0.06, "ct_push": False},
         {"macro": "A区", "name": "A包点", "cx": 0.54, "cy": 0.74, "rx": 0.08, "ry": 0.08, "ct_push": False},
-        {"macro": "A区", "name": "A包点/二楼下", "cx": 0.63, "cy": 0.74, "rx": 0.04, "ry": 0.05, "ct_push": False},
+        {"macro": "A区", "name": "A包点/二楼下", "cx": 0.64, "cy": 0.74, "rx": 0.05, "ry": 0.05, "ct_push": False, "z_max": -120.0},
+        {"macro": "A区", "name": "A包点/阳台", "cx": 0.63, "cy": 0.75, "rx": 0.045, "ry": 0.05, "ct_push": False, "z_min": -120.0},
         {"macro": "A区", "name": "A1/跳台口", "cx": 0.61, "cy": 0.66, "rx": 0.06, "ry": 0.05, "ct_push": False},
         {"macro": "A区", "name": "A1/A坡", "cx": 0.71, "cy": 0.63, "rx": 0.07, "ry": 0.06, "ct_push": True},
-        {"macro": "A区", "name": "A2/二楼", "cx": 0.76, "cy": 0.75, "rx": 0.09, "ry": 0.06, "ct_push": True},
+        {"macro": "A区", "name": "A2/二楼", "cx": 0.76, "cy": 0.76, "rx": 0.09, "ry": 0.06, "ct_push": True, "z_min": -120.0},
         {"macro": "A区", "name": "A2外/T坡", "cx": 0.84, "cy": 0.56, "rx": 0.06, "ry": 0.12, "ct_push": True},
     ],
     "de_inferno": [
@@ -214,23 +216,23 @@ MAP_ZONES: Dict[str, List[Dict[str, Any]]] = {
     ],
     "de_cache": [
         # A区
-        {"macro": "A区", "name": "A包点/红箱", "cx": 0.34, "cy": 0.25, "rx": 0.09, "ry": 0.09, "ct_push": False},
-        {"macro": "A区", "name": "叉车/黄门", "cx": 0.42, "cy": 0.38, "rx": 0.08, "ry": 0.08, "ct_push": False},
-        {"macro": "A区", "name": "警家/A后", "cx": 0.21, "cy": 0.32, "rx": 0.08, "ry": 0.09, "ct_push": False},
+        {"macro": "A区", "name": "A包点/红箱", "cx": 0.33, "cy": 0.29, "rx": 0.09, "ry": 0.08, "ct_push": False},
+        {"macro": "A区", "name": "叉车/黄门", "cx": 0.43, "cy": 0.37, "rx": 0.07, "ry": 0.07, "ct_push": False},
+        {"macro": "A区", "name": "警家/A后", "cx": 0.23, "cy": 0.32, "rx": 0.08, "ry": 0.08, "ct_push": False},
         {"macro": "A区", "name": "A厅/A主", "cx": 0.55, "cy": 0.25, "rx": 0.09, "ry": 0.08, "ct_push": True},
         {"macro": "A区", "name": "A小/门厅", "cx": 0.53, "cy": 0.35, "rx": 0.08, "ry": 0.07, "ct_push": True},
         # 中路
-        {"macro": "中路", "name": "警家/CT出生", "cx": 0.10, "cy": 0.44, "rx": 0.07, "ry": 0.09, "ct_push": False, "is_spawn": True},
-        {"macro": "中路", "name": "警家/Z字", "cx": 0.22, "cy": 0.53, "rx": 0.08, "ry": 0.08, "ct_push": False},
-        {"macro": "中路", "name": "中路/白房", "cx": 0.42, "cy": 0.52, "rx": 0.09, "ry": 0.09, "ct_push": False},
-        {"macro": "中路", "name": "通风管/连接", "cx": 0.36, "cy": 0.63, "rx": 0.08, "ry": 0.07, "ct_push": False},
-        {"macro": "中路", "name": "中路/匪中", "cx": 0.62, "cy": 0.53, "rx": 0.10, "ry": 0.09, "ct_push": True},
+        {"macro": "中路", "name": "警家/CT出生", "cx": 0.10, "cy": 0.44, "rx": 0.07, "ry": 0.08, "ct_push": False, "is_spawn": True},
+        {"macro": "中路", "name": "警家/Z字", "cx": 0.24, "cy": 0.50, "rx": 0.07, "ry": 0.06, "ct_push": False},
+        {"macro": "中路", "name": "中路/白房", "cx": 0.42, "cy": 0.50, "rx": 0.08, "ry": 0.07, "ct_push": False},
+        {"macro": "中路", "name": "通风管/连接", "cx": 0.39, "cy": 0.59, "rx": 0.05, "ry": 0.045, "ct_push": False},
+        {"macro": "中路", "name": "中路/匪中", "cx": 0.62, "cy": 0.52, "rx": 0.10, "ry": 0.09, "ct_push": True},
         {"macro": "中路", "name": "匪家/待命", "cx": 0.89, "cy": 0.58, "rx": 0.08, "ry": 0.10, "ct_push": False, "is_spawn": True},
         # B区
-        {"macro": "B区", "name": "B包点", "cx": 0.35, "cy": 0.80, "rx": 0.09, "ry": 0.09, "ct_push": False},
-        {"macro": "B区", "name": "树位/警家B", "cx": 0.21, "cy": 0.72, "rx": 0.08, "ry": 0.09, "ct_push": False},
-        {"macro": "B区", "name": "B厅/B主", "cx": 0.54, "cy": 0.78, "rx": 0.09, "ry": 0.08, "ct_push": True},
-        {"macro": "B区", "name": "B外/二楼", "cx": 0.68, "cy": 0.74, "rx": 0.09, "ry": 0.09, "ct_push": True},
+        {"macro": "B区", "name": "B包点", "cx": 0.34, "cy": 0.74, "rx": 0.10, "ry": 0.09, "ct_push": False},
+        {"macro": "B区", "name": "树位/警家B", "cx": 0.22, "cy": 0.70, "rx": 0.08, "ry": 0.09, "ct_push": False},
+        {"macro": "B区", "name": "B厅/B主", "cx": 0.54, "cy": 0.75, "rx": 0.09, "ry": 0.08, "ct_push": True},
+        {"macro": "B区", "name": "B外/二楼", "cx": 0.68, "cy": 0.72, "rx": 0.09, "ry": 0.09, "ct_push": True},
     ],
 }
 
@@ -297,9 +299,9 @@ def _largest_remainder_pct(counts: Dict[str, int], keys: Tuple[str, ...] = MACRO
 
 
 def _confidence_label(n: int, top_pct: int) -> str:
-    if n >= 8 or (n >= 5 and top_pct >= 65):
+    if n >= 10 or (n >= 8 and top_pct >= 60):
         return "高"
-    if n >= 3:
+    if n >= 4:
         return "中"
     return "低"
 
@@ -817,6 +819,55 @@ class OpponentScoutingEngine:
             return f"3人主攻{mx_k}"
         return f"{a}A-{m}中-{b}B 默认"
 
+    def _sample_team_frame_zones(
+        self,
+        resolved_map: str,
+        r: Dict[str, Any],
+        slot_to_sid: Dict[int, str],
+        tick_rate: float,
+        t_min: float,
+        t_max: float,
+    ) -> Dict[str, List[Tuple[str, str, float]]]:
+        """Sample alive players from full-round `frames` between [t_min, t_max] sec after freeze_end_tick."""
+        frames = r.get("frames") or []
+        freeze_tick = int(r.get("freeze_end_tick") or 0)
+        if not frames or freeze_tick <= 0 or not slot_to_sid:
+            return {}
+        min_tick = freeze_tick + int(t_min * tick_rate)
+        max_tick = freeze_tick + int(t_max * tick_rate)
+        per_sid: Dict[str, List[Tuple[str, str, float]]] = defaultdict(list)
+        # Step through frames coarsely (~every 0.5s) to stay fast across 20+ matches
+        last_used_tick = -10**9
+        step_ticks = max(1, int(0.5 * tick_rate))
+        for fr in frames:
+            if not isinstance(fr, (list, tuple)) or len(fr) < 2:
+                continue
+            tk = int(fr[0])
+            if tk < min_tick:
+                continue
+            if tk > max_tick:
+                break
+            if tk - last_used_tick < step_ticks:
+                continue
+            last_used_tick = tk
+            sec = (tk - freeze_tick) / tick_rate
+            for pl in fr[1]:
+                if not isinstance(pl, (list, tuple)) or len(pl) < 7:
+                    continue
+                slot = int(pl[0])
+                sid = slot_to_sid.get(slot)
+                if not sid:
+                    continue
+                hp = float(pl[5])
+                alive = int(pl[6])
+                if alive == 0 or hp <= 0:
+                    continue
+                z = self.classify_zone(resolved_map, float(pl[1]), float(pl[2]), float(pl[3]))
+                if z.get("is_spawn"):
+                    continue
+                per_sid[sid].append((z["macro"], z["name"], sec))
+        return per_sid
+
     def _build_prediction_cell(
         self,
         recs: List[Dict[str, Any]],
@@ -834,6 +885,8 @@ class OpponentScoutingEngine:
                 "win_rate_pct": 0.0,
                 "macro_probs": {"A区": 0, "中路": 0, "B区": 0},
                 "counts": {"A区": 0, "中路": 0, "B区": 0},
+                "avg_defenders": {"A区": 0.0, "中路": 0.0, "B区": 0.0},
+                "via_mid_count": 0,
                 "target_macro_probs": {"A区": 0, "中路": 0, "B区": 0},
                 "target_counts": {"A区": 0, "中路": 0, "B区": 0},
                 "plant_counts": {"A区": 0, "B区": 0},
@@ -841,20 +894,29 @@ class OpponentScoutingEngine:
                 "top_zone": "-",
                 "top_subzone": "-",
                 "avg_shape": "-",
+                "ct_balanced": False,
                 "prediction_headline": f"暂无{ECON_LABELS.get(econ, econ)}样本",
                 "confidence": "低",
             }
 
         wins = sum(1 for x in recs if x["is_win"])
         macro_counts = {k: 0 for k in MACRO_SITES}
+        ct_manpower_sum = {k: 0 for k in MACRO_SITES}
         target_macro_counts = {k: 0 for k in MACRO_SITES}
         subzone_counter: Counter = Counter()
         subzone_macro: Dict[str, str] = {}
         shape_counter: Counter = Counter()
         plant_counts = {"A区": 0, "B区": 0}
+        via_mid_count = 0
 
         for x in recs:
-            macro_counts[x["team_macro"]] = macro_counts.get(x["team_macro"], 0) + 1
+            if x["team_macro"] in macro_counts:
+                macro_counts[x["team_macro"]] += 1
+            lc = x.get("lane_counts") or {}
+            for k in MACRO_SITES:
+                ct_manpower_sum[k] += int(lc.get(k, 0))
+            if x.get("via_mid"):
+                via_mid_count += 1
             if x["target_macro"] in target_macro_counts:
                 target_macro_counts[x["target_macro"]] += 1
             if x["target_subzone"]:
@@ -865,9 +927,17 @@ class OpponentScoutingEngine:
             if x.get("bomb_site") in plant_counts:
                 plant_counts[x["bomb_site"]] += 1
 
-        macro_probs = _largest_remainder_pct(macro_counts)
+        avg_defenders = {k: round(ct_manpower_sum[k] / float(n), 1) for k in MACRO_SITES}
+        if side == "CT" and sum(ct_manpower_sum.values()) > 0:
+            # CT side: true 5-man pre-contact defender manpower share (zero A==B tie bias!)
+            macro_probs = _largest_remainder_pct(ct_manpower_sum)
+            display_counts = ct_manpower_sum
+        else:
+            macro_probs = _largest_remainder_pct(macro_counts)
+            display_counts = macro_counts
+
         target_macro_probs = _largest_remainder_pct(target_macro_counts)
-        top_zone = max(MACRO_SITES, key=lambda k: (macro_counts[k], macro_probs[k]))
+        top_zone = max(MACRO_SITES, key=lambda k: (macro_probs[k], display_counts[k]))
         top_subzone = subzone_counter.most_common(1)[0][0] if subzone_counter else "-"
         top_pct = macro_probs[top_zone]
         confidence = _confidence_label(n, top_pct)
@@ -884,10 +954,20 @@ class OpponentScoutingEngine:
 
         avg_shape = shape_counter.most_common(1)[0][0] if shape_counter else "-"
         sample_note = f" · 样本较少(n={n})" if n <= 2 else ""
+        ct_balanced = False
         if side == "T":
-            headline = f"主攻 {top_zone} ({top_pct}%) · 本人常走 {top_subzone}{sample_note}"
+            mid_tag = f"，含{via_mid_count}局中夹" if (via_mid_count > 0 and top_zone != "中路") else ""
+            headline = f"主攻 {top_zone} ({top_pct}%{mid_tag}) · 本人常走 {top_subzone}{sample_note}"
         else:
-            headline = f"重防/倾向 {top_zone} ({top_pct}%) · 本人常守 {top_subzone}{sample_note}"
+            pa, pm, pb = macro_probs["A区"], macro_probs["中路"], macro_probs["B区"]
+            if abs(pa - pb) <= 6 and pm <= 30:
+                ct_balanced = True
+                headline = f"均衡默认 ({avg_shape}) · 本人常守 {top_subzone}{sample_note}"
+            elif pm >= 32 and pm >= max(pa, pb) - 4:
+                headline = f"偏重抢中 ({avg_shape}) · 本人常守 {top_subzone}{sample_note}"
+            else:
+                heavy = "B区" if pb > pa else "A区"
+                headline = f"偏重 {heavy} 布防 ({avg_shape}) · 本人常守 {top_subzone}{sample_note}"
 
         return {
             "side": side,
@@ -898,6 +978,8 @@ class OpponentScoutingEngine:
             "win_rate_pct": round(wins * 100.0 / n, 1),
             "macro_probs": macro_probs,
             "counts": macro_counts,
+            "avg_defenders": avg_defenders,
+            "via_mid_count": via_mid_count,
             "target_macro_probs": target_macro_probs,
             "target_counts": target_macro_counts,
             "plant_counts": plant_counts,
@@ -905,6 +987,7 @@ class OpponentScoutingEngine:
             "top_zone": top_zone,
             "top_subzone": top_subzone,
             "avg_shape": avg_shape,
+            "ct_balanced": ct_balanced,
             "prediction_headline": headline,
             "confidence": confidence,
         }
@@ -978,9 +1061,19 @@ class OpponentScoutingEngine:
                 mate_entries = [p for p in team_players if str(p.get("steamid")) != target_sid]
                 op_paths = r.get("opening_paths") or {}
 
-                # --- Target primary zone (t = 12..20s) ---
+                # --- Opening pace & contact timing (computed first so CT/T windows stay accurate!) ---
+                kills_list = r.get("kills") or []
+                valid_kills = [float(k["sec"]) for k in kills_list if k.get("sec") is not None and 0.0 <= float(k["sec"]) <= 65.0]
+                fk_sec = min(valid_kills) if valid_kills else None
+
+                # --- Target primary zone (CT pre-contact 7..13s; T opening role 11..19s) ---
                 target_pts = op_paths.get(target_sid) or []
-                t_zone = self._classify_player_primary_zone(resolved_map, target_pts, 12.0, 20.0, side=side)
+                if side == "CT":
+                    ct_win_end = min(13.5, max(9.0, (fk_sec - 1.5) if fk_sec else 13.0))
+                    t_zone = self._classify_player_primary_zone(resolved_map, target_pts, 7.0, ct_win_end, side="CT")
+                else:
+                    ct_win_end = 13.0
+                    t_zone = self._classify_player_primary_zone(resolved_map, target_pts, 11.0, 19.0, side="T")
                 if t_zone is None:
                     t_zone = {"macro": "中路", "name": "未知点位", "ct_push": False, "is_spawn": True, "disp_from_spawn": 0.0, "x": 0.0, "y": 0.0, "z": 0.0, "sec": 0.0}
 
@@ -1000,10 +1093,12 @@ class OpponentScoutingEngine:
                                     bomb_plant_sec = (bt - freeze_tick) / tick_rate
                                 break
 
-                # --- 5-man team direction vote (t = 16..24s) ---
+                # --- 5-man team direction / pre-contact CT defense setup ---
                 macro_votes: Dict[str, float] = {k: 0.0 for k in MACRO_SITES}
                 lane_counts: Dict[str, int] = {k: 0 for k in MACRO_SITES}
                 pts_15s: List[Tuple[float, float]] = []
+                via_mid = False
+                mid_opening_players = 0
 
                 for tp in team_players:
                     psid = str(tp.get("steamid"))
@@ -1013,31 +1108,90 @@ class OpponentScoutingEngine:
                     p_15 = _interp_pt(p_pts, 15.0)
                     if p_15 is not None:
                         pts_15s.append((float(p_15[0]), float(p_15[1])))
-                    pz = self._classify_player_primary_zone(resolved_map, p_pts, 16.0, 24.0, side=side)
+
+                    if side == "CT":
+                        # Pre-rotation defensive setup: t = 7.0 .. ct_win_end (<= 13.5s)
+                        pz = self._classify_player_primary_zone(resolved_map, p_pts, 7.0, ct_win_end, side="CT")
+                    else:
+                        pz_open = self._classify_player_primary_zone(resolved_map, p_pts, 10.0, 20.0, side="T")
+                        if pz_open and not pz_open.get("is_spawn") and pz_open["macro"] == "中路":
+                            mid_opening_players += 1
+                        pz = self._classify_player_primary_zone(resolved_map, p_pts, 16.0, 24.0, side="T")
                     if pz is None:
                         continue
-                    lane_counts[pz["macro"]] = lane_counts.get(pz["macro"], 0) + 1
-                    # Exclude AFK/lurk players still near T-spawn from macro hit voting
                     if side == "T" and pz.get("is_spawn"):
                         continue
+                    lane_counts[pz["macro"]] = lane_counts.get(pz["macro"], 0) + 1
                     if side == "CT" and pz.get("is_spawn"):
                         macro_votes[pz["macro"]] += 0.35
                     else:
                         macro_votes[pz["macro"]] += 1.0
 
-                if side == "T" and bomb_site in ("A区", "B区"):
-                    macro_votes[bomb_site] += 2.5
+                if side == "T":
+                    via_mid = (mid_opening_players >= 2)
+                    if bomb_site in ("A区", "B区"):
+                        # Ground truth: when C4 is planted on A or B, that IS the executed attack site!
+                        team_macro = bomb_site
+                    else:
+                        # No bomb plant: inspect full-round commit frames & kill cluster around contact
+                        slot_to_sid = {int(p["slot"]): str(p["steamid"]) for p in team_players if "slot" in p}
+                        c_start = max(14.0, (fk_sec - 3.0)) if fk_sec is not None else 16.0
+                        c_end = min(62.0, (fk_sec + 14.0)) if fk_sec is not None else 36.0
+                        frame_zones = self._sample_team_frame_zones(resolved_map, r, slot_to_sid, tick_rate, c_start, c_end)
+                        commit_votes: Dict[str, float] = {k: 0.0 for k in MACRO_SITES}
+                        for samples in frame_zones.values():
+                            if not samples:
+                                continue
+                            # Weight each player's late-window/site presence
+                            p_cnt = Counter(s[0] for s in samples)
+                            # Prefer explicit site hit (A/B) if player reached site during execute
+                            if p_cnt["A区"] >= 2 and p_cnt["A区"] >= p_cnt["B区"]:
+                                commit_votes["A区"] += 1.25
+                            elif p_cnt["B区"] >= 2 and p_cnt["B区"] > p_cnt["A区"]:
+                                commit_votes["B区"] += 1.25
+                            else:
+                                top_m = p_cnt.most_common(1)[0][0]
+                                commit_votes[top_m] += 1.0
 
-                if sum(macro_votes.values()) > 0:
-                    team_macro = max(MACRO_SITES, key=lambda k: (macro_votes[k], lane_counts[k]))
+                        # Add actual combat kill coordinates during main engagement window
+                        k_end = (fk_sec + 22.0) if fk_sec is not None else 55.0
+                        for k in kills_list:
+                            ksec = float(k.get("sec") or 999.0)
+                            if ksec > k_end or k.get("vx") is None or k.get("vy") is None:
+                                continue
+                            kz = self.classify_zone(resolved_map, float(k["vx"]), float(k["vy"]))
+                            km = kz["macro"]
+                            commit_votes[km] += 1.35 if km in ("A区", "B区") else 0.55
+
+                        if sum(commit_votes.values()) > 0:
+                            # If clear site commitment exists, prefer A/B over transitional Mid
+                            if commit_votes["A区"] >= 2.5 and commit_votes["A区"] >= commit_votes["B区"] * 1.15 and commit_votes["A区"] >= commit_votes["中路"] * 0.75:
+                                team_macro = "A区"
+                            elif commit_votes["B区"] >= 2.5 and commit_votes["B区"] > commit_votes["A区"] * 1.15 and commit_votes["B区"] >= commit_votes["中路"] * 0.75:
+                                team_macro = "B区"
+                            else:
+                                team_macro = max(MACRO_SITES, key=lambda k: (commit_votes[k], macro_votes[k]))
+                        elif sum(macro_votes.values()) > 0:
+                            team_macro = max(MACRO_SITES, key=lambda k: (macro_votes[k], lane_counts[k]))
+                        else:
+                            team_macro = t_zone["macro"]
                 else:
-                    team_macro = t_zone["macro"]
+                    # CT side: determine heavier defensive wing without artificial A-first bias on 2A-1M-2B
+                    la, lm, lb = lane_counts["A区"], lane_counts["中路"], lane_counts["B区"]
+                    if lb > la and lb >= lm:
+                        team_macro = "B区"
+                    elif la > lb and la >= lm:
+                        team_macro = "A区"
+                    elif lm >= 2:
+                        team_macro = "中路"
+                    elif sum(macro_votes.values()) > 0:
+                        team_macro = max(MACRO_SITES, key=lambda k: (macro_votes[k], lane_counts[k]))
+                    else:
+                        team_macro = t_zone["macro"]
 
                 lane_shape = self._format_lane_shape(lane_counts, side)
 
                 # --- Opening pace metrics ---
-                valid_kills = [float(k["sec"]) for k in (r.get("kills") or []) if k.get("sec") is not None and 0.0 <= float(k["sec"]) <= 65.0]
-                fk_sec = min(valid_kills) if valid_kills else None
                 if fk_sec is not None:
                     opening_pace_raw[side]["fk"].append(fk_sec)
                 is_fast = (fk_sec is not None and fk_sec < 16.0) or (bomb_plant_sec is not None and bomb_plant_sec < 40.0)
@@ -1141,7 +1295,10 @@ class OpponentScoutingEngine:
                             if (sum(sync_dists) / len(sync_dists)) <= 480.0:
                                 st["sync_rounds"] += 1
 
-                    mz = self._classify_player_primary_zone(resolved_map, m_pts, 12.0, 20.0, side=side)
+                    if side == "T":
+                        mz = self._classify_player_primary_zone(resolved_map, m_pts, 11.0, 19.0, side="T")
+                    else:
+                        mz = self._classify_player_primary_zone(resolved_map, m_pts, 7.0, ct_win_end, side="CT")
                     if mz is not None:
                         if side == "T":
                             st["t_zones"][mz["name"]] += 1
@@ -1204,6 +1361,8 @@ class OpponentScoutingEngine:
                     "is_win": is_win,
                     "team_macro": team_macro,
                     "lane_shape": lane_shape,
+                    "lane_counts": dict(lane_counts),
+                    "via_mid": via_mid,
                     "target_macro": t_zone["macro"],
                     "target_subzone": t_zone["name"],
                     "target_norm": list(self.world_to_norm(resolved_map, t_zone["x"], t_zone["y"])),
@@ -1485,18 +1644,27 @@ class OpponentScoutingEngine:
         if focus_side == "CT" and ct_pistol["n"] > 0:
             cz = ct_pistol["top_zone"]
             cp = ct_pistol["macro_probs"][cz]
-            tips.append(
-                f"R1 手枪局(对CT)：对手防守偏重 {cz} ({cp}%, n={ct_pistol['n']})，{target_name} 常守 {ct_pistol['top_subzone']}；"
-                f"建议避开主防区或用集合快攻撕开另一侧薄弱点。"
-            )
+            shape = ct_pistol.get("avg_shape") or "-"
+            if ct_pistol.get("ct_balanced"):
+                tips.append(
+                    f"R1 手枪局(对CT)：对手开局多为均衡默认 {shape} (n={ct_pistol['n']})，{target_name} 常守 {ct_pistol['top_subzone']}；"
+                    f"建议用抱团爆弹或中夹撕开单人/双人薄弱防区。"
+                )
+            else:
+                tips.append(
+                    f"R1 手枪局(对CT)：对手防线偏重 {cz}（兵力占 {cp}%，常见 {shape}，n={ct_pistol['n']}），{target_name} 常守 {ct_pistol['top_subzone']}；"
+                    f"建议避开重防区，集中火力冲击另一侧薄弱点。"
+                )
         elif t_pistol["n"] > 0:
             tz = t_pistol["top_zone"]
             tp = t_pistol["macro_probs"][tz]
             sub = t_pistol["top_subzone"]
-            sample_tag = f"n={t_pistol['n']}" + ("，小样本供参考" if t_pistol["n"] <= 2 else "")
+            vm = int(t_pistol.get("via_mid_count") or 0)
+            mid_hint = f"，其中{vm}局走中夹" if (vm > 0 and tz != "中路") else ""
+            sample_tag = f"n={t_pistol['n']}" + ("，小样本供参考" if t_pistol["n"] <= 3 else "")
             tips.append(
-                f"R1 手枪局(对T)：对手 {tz} 方向占 {tp}% ({sample_tag})，{target_name} 常出现在 {sub}；"
-                f"我方CT可前置道具阻断 {sub} 首波接敌，优先防 {tz} 重兵扑点。"
+                f"R1 手枪局(对T)：对手落点 {tz} 占 {tp}% ({sample_tag}{mid_hint})，{target_name} 常出现在 {sub}；"
+                f"我方CT可前置道具阻断 {sub} 首波接敌，优先防 {tz} 主攻。"
             )
         elif ct_pistol["n"] > 0:
             cz = ct_pistol["top_zone"]
@@ -1860,7 +2028,11 @@ class OpponentScoutingEngine:
         for site, ax, ay, pct, cnt, sc in ring_label_specs:
             # Label pill centered at ring (clamped inside radar)
             lbl_main = f"{site} {pct}%"
-            lbl_sub = f"{cnt}回合"
+            if side_u == "CT":
+                avg_d = float((all_pred.get("avg_defenders") or {}).get(site, 0.0))
+                lbl_sub = f"均{avg_d:.1f}人"
+            else:
+                lbl_sub = f"{cnt}回合"
             lw = max(_text_width(od, lbl_main, f_ring), _text_width(od, lbl_sub, f_ring_sub)) + 20
             lh = 40
             lx = max(8, min(rsize - lw - 8, ax - lw / 2))
@@ -1909,7 +2081,10 @@ class OpponentScoutingEngine:
         canvas.paste(radar_bg, (rx0, ry0))
 
         # Radar corner overlay title
-        r_title = f"全队方向概率与开局路线 ({side_u} 端 · 共 {all_pred.get('n', 0)} 回合)"
+        if side_u == "CT":
+            r_title = f"开局布防兵力与路线 (CT 7-13s · 共 {all_pred.get('n', 0)} 回合)"
+        else:
+            r_title = f"进攻落点概率与开局路线 (T 端 · 共 {all_pred.get('n', 0)} 回合)"
         rtw = _text_width(draw, r_title, f_bold14) + 22
         draw.rounded_rectangle([(rx0 + 12, ry0 + 12), (rx0 + 12 + rtw, ry0 + 42)], radius=7, fill=(11, 18, 32, 220), outline=(71, 85, 105, 190), width=1)
         draw.text((rx0 + 23, ry0 + 19), r_title, font=f_bold14, fill=(226, 232, 240, 255))
