@@ -3194,7 +3194,10 @@
     let scoutPoolPlayers = [];
     let scoutCurrentDossier = null;
     let scoutSide = 'T';
+    let scoutFocus = 'pistol';
     let scoutLastCardPath = '';
+    let scoutAllTargetMatches = [];
+    let scoutSelectedDemoIds = new Set();
     let platSource = 'pwa';
     let platFoundItems = [];
     let platPollTimer = null;
@@ -3228,6 +3231,7 @@
             map_name: scoutCurrentDossier.map_name,
             target_query: scoutCurrentDossier.target.steamid || scoutCurrentDossier.target.name,
             side: scoutSide,
+            econ_focus: scoutFocus,
             dossier: scoutCurrentDossier,
           }),
         });
@@ -3257,6 +3261,33 @@
       const t = d.target;
       $('scoutTargetName').textContent = `${t.name}  (${d.map_cn || d.map_name})`;
       $('scoutTargetMeta').textContent = `SteamID: ${t.steamid} · ${t.matches_count} 场去重 / ${t.total_rounds} 回合 · ${t.stack_size} 人车队 · 胜率 ${t.win_rate_pct}%`;
+
+      // Render clickable match filter chips so user can exclude unwanted/old matches (e.g. Valve MM)
+      const mfBox = $('scoutMatchFilterBar');
+      if (mfBox) {
+        mfBox.innerHTML = '';
+        if (scoutAllTargetMatches.length > 1) {
+          for (const mm of scoutAllTargetMatches) {
+            const fn = String(mm.filename || '');
+            const tag = fn.startsWith('match730') ? '官匹' : (fn.startsWith('g16') ? '5E' : (/^\d{15,}/.test(fn) ? '完美' : 'Demo'));
+            const lbl = document.createElement('label');
+            lbl.className = 'scout-match-chip';
+            lbl.title = fn;
+            const checked = scoutSelectedDemoIds.has(mm.demo_id);
+            lbl.innerHTML = `<input type="checkbox" ${checked ? 'checked' : ''} /><span>${tag} ${mm.demo_id.slice(0, 6)} (${mm.rounds_played}r)</span>`;
+            lbl.querySelector('input').addEventListener('change', (ev) => {
+              if (ev.target.checked) scoutSelectedDemoIds.add(mm.demo_id);
+              else if (scoutSelectedDemoIds.size > 1) scoutSelectedDemoIds.delete(mm.demo_id);
+              else { ev.target.checked = true; return; }
+              analyzeScoutTarget(d.map_name, t.steamid, [...scoutSelectedDemoIds]);
+            });
+            mfBox.appendChild(lbl);
+          }
+          mfBox.classList.remove('hidden');
+        } else {
+          mfBox.classList.add('hidden');
+        }
+      }
 
       // Render economy direction bars for selected side
       const sidePreds = (d.predictions && d.predictions[scoutSide]) || {};
@@ -3292,6 +3323,26 @@
           ${pistolSub}
         `;
         predBox.appendChild(row);
+      }
+
+      // Render Gun-Round Timing Breakdown card
+      const gtBox = $('scoutGunTimingBody');
+      const gt = d.details?.gun_timing?.[scoutSide];
+      if (gtBox && gt && gt.n > 0) {
+        $('scoutGunTimingCard').classList.remove('hidden');
+        let gtHtml = (gt.summary_lines || []).map((line) => `<div class="scout-playbook-item">${line}</div>`).join('');
+        if (scoutSide === 'T' && Array.isArray(gt.phases) && gt.phases.length) {
+          gtHtml += `<div class="scout-timing-grid">${gt.phases.map((ph) => `
+            <div class="scout-timing-box">
+              <span class="tel-label">${ph.label}</span>
+              <span class="tel-val">${ph.pct}% <span class="hint">(${ph.count}局 · 偏${ph.top_site})</span></span>
+              <span class="sc-sub">A:${ph.site_counts?.['A区'] || 0} / 中:${ph.site_counts?.['中路'] || 0} / B:${ph.site_counts?.['B区'] || 0} · 胜率 ${Math.round(ph.win_rate_pct)}%</span>
+            </div>
+          `).join('')}</div>`;
+        }
+        gtBox.innerHTML = gtHtml;
+      } else if ($('scoutGunTimingCard')) {
+        $('scoutGunTimingCard').classList.add('hidden');
       }
 
       // Render R1-R4 snowball playbook
@@ -3371,20 +3422,26 @@
       generateScoutCard();
     };
 
-    const analyzeScoutTarget = async (mapName, targetQuery) => {
+    const analyzeScoutTarget = async (mapName, targetQuery, demoIdsOverride = null) => {
       if (!targetQuery) return;
       $('scoutEmptyState').classList.add('hidden');
       $('scoutDossierContent').classList.remove('hidden');
       $('scoutTargetName').textContent = `正在多场聚合分析 ${targetQuery}...`;
       try {
+        const body = { map_name: mapName, target_query: targetQuery };
+        if (Array.isArray(demoIdsOverride) && demoIdsOverride.length) body.demo_ids = demoIdsOverride;
         const res = await fetch('/api/scouting/analyze', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ map_name: mapName, target_query: targetQuery }),
+          body: JSON.stringify(body),
         });
         const data = await res.json();
         if (data.ok) {
           scoutCurrentDossier = data;
+          if (!demoIdsOverride) {
+            scoutAllTargetMatches = data.matches || [];
+            scoutSelectedDemoIds = new Set(scoutAllTargetMatches.map((m) => m.demo_id));
+          }
           renderScoutDossierView();
         } else {
           $('scoutTargetName').textContent = data.error || '分析失败';
@@ -3479,6 +3536,15 @@
         renderScoutDossierView();
       });
     });
+    document.querySelectorAll('#scoutFocusGroup .seg-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        scoutFocus = btn.dataset.focus || 'pistol';
+        document.querySelectorAll('#scoutFocusGroup .seg-btn').forEach((b) =>
+          b.classList.toggle('active', b.dataset.focus === scoutFocus)
+        );
+        generateScoutCard();
+      });
+    });
     $('btnGenScoutCard').addEventListener('click', generateScoutCard);
     $('btnOpenScoutCardFile').addEventListener('click', async () => {
       if (!scoutLastCardPath) return;
@@ -3500,6 +3566,7 @@
           body: JSON.stringify({
             map_name: scoutCurrentDossier.map_name,
             target_query: scoutCurrentDossier.target.steamid || scoutCurrentDossier.target.name,
+            econ_focus: scoutFocus,
             dossier: scoutCurrentDossier,
           }),
         });

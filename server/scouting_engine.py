@@ -1095,17 +1095,22 @@ class OpponentScoutingEngine:
                 # --- Bomb plant site ---
                 bomb_site: Optional[str] = None
                 bomb_plant_sec: Optional[float] = None
+                bomb_plant_norm: Optional[List[float]] = None
                 freeze_tick = int(r.get("freeze_end_tick") or 0)
                 tick_rate = float(d.get("tick_rate") or 64.0)
                 if side == "T":
                     for b in r.get("bomb") or []:
                         if b.get("type") == "planted":
-                            bz = self.classify_zone(resolved_map, float(b.get("x") or 0.0), float(b.get("y") or 0.0))
+                            bx_w = float(b.get("x") or 0.0)
+                            by_w = float(b.get("y") or 0.0)
+                            bz = self.classify_zone(resolved_map, bx_w, by_w)
                             if bz["macro"] in ("A区", "B区"):
                                 bomb_site = bz["macro"]
+                                bnx, bny = self.world_to_norm(resolved_map, bx_w, by_w)
+                                bomb_plant_norm = [round(bnx, 3), round(bny, 3)]
                                 bt = int(b.get("tick") or 0)
                                 if freeze_tick > 0 and bt >= freeze_tick:
-                                    bomb_plant_sec = (bt - freeze_tick) / tick_rate
+                                    bomb_plant_sec = round((bt - freeze_tick) / tick_rate, 1)
                                 break
 
                 # --- 5-man team direction / pre-contact CT defense setup ---
@@ -1334,11 +1339,14 @@ class OpponentScoutingEngine:
 
                 # --- Opening utilities (first 28s by target's team) ---
                 team_sids = {str(p.get("steamid")) for p in team_players}
+                first_util_sec: Optional[float] = None
                 for lu in r.get("lineups") or []:
                     lu_sec = float(lu.get("sec") or 999.0)
                     lu_sid = str(lu.get("steamid") or "")
                     if lu_sec > 28.0 or lu_sid not in team_sids:
                         continue
+                    if first_util_sec is None or lu_sec < first_util_sec:
+                        first_util_sec = round(lu_sec, 1)
                     raw_utils.append({
                         "demo_id": demo_id,
                         "round_num": rnum,
@@ -1368,6 +1376,26 @@ class OpponentScoutingEngine:
                         nx, ny = self.world_to_norm(resolved_map, float(pt[0]), float(pt[1]))
                         norm_path.append([round(nx, 3), round(ny, 3), round(float(pt[3]), 1)])
 
+                # For pistol rounds, capture ALL 5 teammates' routes so Pistol Focus radar shows full 5-man play!
+                team_paths: List[Dict[str, Any]] = []
+                if econ == "pistol":
+                    p_cut = 13.0 if side == "CT" else 20.0
+                    for tp in team_players:
+                        psid = str(tp.get("steamid") or "")
+                        ppts = [pt for pt in (op_paths.get(psid) or []) if len(pt) >= 4 and float(pt[3]) <= p_cut]
+                        npts = []
+                        for idx_pt, pt in enumerate(ppts):
+                            if idx_pt % 2 == 0 or idx_pt == len(ppts) - 1:
+                                nx, ny = self.world_to_norm(resolved_map, float(pt[0]), float(pt[1]))
+                                npts.append([round(nx, 3), round(ny, 3), round(float(pt[3]), 1)])
+                        if len(npts) >= 2:
+                            team_paths.append({
+                                "steamid": psid,
+                                "name": str(tp.get("name") or psid),
+                                "is_target": (psid == target_sid),
+                                "pts": npts,
+                            })
+
                 round_records.append({
                     "demo_id": demo_id,
                     "round_num": rnum,
@@ -1385,8 +1413,12 @@ class OpponentScoutingEngine:
                     "target_norm": list(self.world_to_norm(resolved_map, t_zone["x"], t_zone["y"])),
                     "target_pushed": target_pushed,
                     "bomb_site": bomb_site,
+                    "bomb_plant_sec": bomb_plant_sec,
+                    "bomb_plant_norm": bomb_plant_norm,
+                    "first_util_sec": first_util_sec,
                     "fk_sec": fk_sec,
                     "norm_path": norm_path,
+                    "team_paths": team_paths,
                 })
 
             match_summaries.append({
@@ -1605,6 +1637,9 @@ class OpponentScoutingEngine:
             ),
         }
 
+        # --- Gun-Round Timing Breakdown (T execute phases & CT aggression timing) ---
+        gun_timing = self._build_gun_timing(round_records, ct_push_events)
+
         # --- Radar Overlay Data ---
         radar_overlay = self._build_radar_overlay(resolved_map, round_records)
 
@@ -1630,6 +1665,7 @@ class OpponentScoutingEngine:
             "details": {
                 "opening_pace": opening_pace,
                 "ct_aggression": ct_aggression,
+                "gun_timing": gun_timing,
                 "snowball_playbook": snowball_playbook,
                 "snowball_by_side": snowball_by_side,
                 "signature_utilities": signature_utilities,
@@ -1637,6 +1673,129 @@ class OpponentScoutingEngine:
             "radar_overlay": radar_overlay,
         }
         return dossier
+
+    def _build_gun_timing(
+        self,
+        round_records: List[Dict[str, Any]],
+        ct_push_events: List[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """Compute CS2 gun-round timing windows (opening control, first contact, execute/plant phases)."""
+        out: Dict[str, Any] = {}
+
+        # --- T-side Gun Rounds ---
+        t_full = [x for x in round_records if x["side"] == "T" and x["econ"] == "full"]
+        tn = len(t_full)
+        t_utils = [x["first_util_sec"] for x in t_full if x.get("first_util_sec") is not None]
+        t_fks = [x["fk_sec"] for x in t_full if x.get("fk_sec") is not None]
+        t_plants = [x["bomb_plant_sec"] for x in t_full if x.get("bomb_plant_sec") is not None]
+        mid_ctrl_n = sum(1 for x in t_full if x.get("via_mid"))
+        t_open_sum = {k: sum(int((x.get("lane_counts") or {}).get(k, 0)) for x in t_full) for k in MACRO_SITES}
+        t_open_avg = {k: round(t_open_sum[k] / float(max(1, tn)), 1) for k in MACRO_SITES}
+
+        buckets_def = [
+            ("fast", "快攻提速 (<32s)", lambda sec: sec < 32.0),
+            ("mid", "中期控图执行 (32~58s)", lambda sec: 32.0 <= sec <= 58.0),
+            ("late", "后期压哨爆弹 (>58s)", lambda sec: sec > 58.0),
+        ]
+        phase_items: Dict[str, List[Dict[str, Any]]] = {"fast": [], "mid": [], "late": []}
+        for x in t_full:
+            if x.get("bomb_plant_sec") is not None:
+                ref_sec = float(x["bomb_plant_sec"])
+            elif x.get("fk_sec") is not None:
+                # Estimate execute timing relative to first contact when no plant occurred
+                ref_sec = float(x["fk_sec"]) + 16.0
+            else:
+                ref_sec = 42.0
+            if ref_sec < 32.0:
+                phase_items["fast"].append(x)
+            elif ref_sec <= 58.0:
+                phase_items["mid"].append(x)
+            else:
+                phase_items["late"].append(x)
+
+        phases_out = []
+        for pk, plabel, _ in buckets_def:
+            sub = phase_items[pk]
+            cnt = len(sub)
+            sc = Counter(x["team_macro"] for x in sub)
+            top_s = sc.most_common(1)[0][0] if sc else "-"
+            wins = sum(1 for x in sub if x["is_win"])
+            phases_out.append({
+                "key": pk,
+                "label": plabel,
+                "count": cnt,
+                "pct": round(100.0 * cnt / tn) if tn else 0,
+                "top_site": top_s,
+                "site_counts": {k: sc.get(k, 0) for k in MACRO_SITES},
+                "win_rate_pct": round(100.0 * wins / cnt, 1) if cnt else 0.0,
+            })
+
+        avg_u_t = round(sum(t_utils) / len(t_utils), 1) if t_utils else 0.0
+        avg_fk_t = round(sum(t_fks) / len(t_fks), 1) if t_fks else 0.0
+        avg_pl_t = round(sum(t_plants) / len(t_plants), 1) if t_plants else 0.0
+        mid_ctrl_pct = round(100.0 * mid_ctrl_n / tn) if tn else 0
+
+        t_lines: List[str] = []
+        if tn > 0:
+            t_lines.append(
+                f"开局抢图(0-15s)：{mid_ctrl_pct}% 长枪局先控中(均{t_open_avg['中路']}人)，首颗道具均时 {avg_u_t}s · 首杀均时 {avg_fk_t}s"
+                + (f" · 下包均时 {avg_pl_t}s" if avg_pl_t > 0 else "")
+            )
+            dom_ph = max(phases_out, key=lambda p: p["count"])
+            t_lines.append(
+                f"爆弹时间分布：以「{dom_ph['label']}」为主({dom_ph['pct']}%，偏打{dom_ph['top_site']}，胜率{dom_ph['win_rate_pct']:.0f}%)；"
+                f"快攻(<32s) {phases_out[0]['pct']}%({phases_out[0]['top_site']}) / 压哨(>58s) {phases_out[2]['pct']}%({phases_out[2]['top_site']})"
+            )
+
+        out["T"] = {
+            "n": tn,
+            "mid_control_pct": mid_ctrl_pct,
+            "opening_shape_avg": t_open_avg,
+            "avg_first_util_sec": avg_u_t,
+            "avg_first_kill_sec": avg_fk_t,
+            "avg_plant_sec": avg_pl_t,
+            "phases": phases_out,
+            "summary_lines": t_lines,
+        }
+
+        # --- CT-side Gun Rounds ---
+        ct_full = [x for x in round_records if x["side"] == "CT" and x["econ"] == "full"]
+        cn = len(ct_full)
+        ct_utils = [x["first_util_sec"] for x in ct_full if x.get("first_util_sec") is not None]
+        ct_fks = [x["fk_sec"] for x in ct_full if x.get("fk_sec") is not None]
+        ct_pushes = [e for e in ct_push_events if e.get("econ") == "full"]
+        ct_push_secs = sorted(float(e["sec"]) for e in ct_pushes)
+        ct_push_zones = Counter(e["zone"] for e in ct_pushes)
+        ct_open_sum = {k: sum(int((x.get("lane_counts") or {}).get(k, 0)) for x in ct_full) for k in MACRO_SITES}
+        ct_open_avg = {k: round(ct_open_sum[k] / float(max(1, cn)), 1) for k in MACRO_SITES}
+        ct_push_rounds = len({(e["demo_id"], e["round_num"]) for e in ct_pushes})
+        ct_push_pct = round(100.0 * ct_push_rounds / cn) if cn else 0
+        avg_u_ct = round(sum(ct_utils) / len(ct_utils), 1) if ct_utils else 0.0
+        avg_fk_ct = round(sum(ct_fks) / len(ct_fks), 1) if ct_fks else 0.0
+        push_window = f"{ct_push_secs[0]:.1f}s~{ct_push_secs[-1]:.1f}s" if ct_push_secs else "-"
+        top_pz = ct_push_zones.most_common(1)[0][0] if ct_push_zones else "-"
+
+        ct_lines: List[str] = []
+        if cn > 0:
+            ct_lines.append(
+                f"开局布防(7-13s)：均兵力 {ct_open_avg['A区']}A - {ct_open_avg['中路']}中 - {ct_open_avg['B区']}B；"
+                f"首颗反制道具均时 {avg_u_ct}s · 首杀均时 {avg_fk_ct}s"
+            )
+            ct_lines.append(
+                f"长枪前压 Timing：{ct_push_pct}% 长枪局有前压({ct_push_rounds}/{cn}局)，集中时间窗 {push_window}，高频点 {top_pz}"
+            )
+
+        out["CT"] = {
+            "n": cn,
+            "opening_shape_avg": ct_open_avg,
+            "avg_first_util_sec": avg_u_ct,
+            "avg_first_kill_sec": avg_fk_ct,
+            "early_push_pct": ct_push_pct,
+            "push_window": push_window,
+            "top_push_zone": top_pz,
+            "summary_lines": ct_lines,
+        }
+        return out
 
     def _generate_snowball_playbook(
         self,
@@ -1769,6 +1928,8 @@ class OpponentScoutingEngine:
 
         zone_bubbles: Dict[str, Dict[str, List[Dict[str, Any]]]] = {"T": {}, "CT": {}}
         paths: Dict[str, Dict[str, List[Dict[str, Any]]]] = {"T": {}, "CT": {}}
+        pistol_team_paths: Dict[str, List[Dict[str, Any]]] = {"T": [], "CT": []}
+        pistol_plants: Dict[str, List[Dict[str, Any]]] = {"T": [], "CT": []}
 
         for side in ("T", "CT"):
             side_recs = [x for x in round_records if x["side"] == side]
@@ -1798,16 +1959,36 @@ class OpponentScoutingEngine:
                     })
                 zone_bubbles[side][econ] = bubbles[:8]
 
-            # Up to 16 representative paths per side (prioritize pistol & force, then full)
-            chosen_recs: List[Dict[str, Any]] = []
+            # All pistol rounds: store full 5-player routes & C4 plant markers for Pistol Focus radar!
+            for x in side_recs:
+                if x["econ"] == "pistol":
+                    if x.get("team_paths"):
+                        pistol_team_paths[side].append({
+                            "demo_id": x["demo_id"][:6],
+                            "round_num": x["round_num"],
+                            "macro": x["team_macro"],
+                            "via_mid": bool(x.get("via_mid")),
+                            "is_win": x["is_win"],
+                            "players": x["team_paths"],
+                        })
+                    if x.get("bomb_plant_norm"):
+                        pistol_plants[side].append({
+                            "demo_id": x["demo_id"][:6],
+                            "round_num": x["round_num"],
+                            "site": x.get("bomb_site") or "",
+                            "pt": x["bomb_plant_norm"],
+                        })
+
+            # Representative single-player paths per econ bucket (up to 12 per econ, 16 for 'all')
+            chosen_all: List[Dict[str, Any]] = []
             for ec in ("pistol", "force", "full", "eco"):
                 ec_recs = [x for x in side_recs if x["econ"] == ec and x["norm_path"]]
                 cap = 4 if ec in ("pistol", "eco") else 6
-                chosen_recs.extend(ec_recs[:cap])
-            chosen_recs = chosen_recs[:16]
+                chosen_all.extend(ec_recs[:cap])
+            chosen_all = chosen_all[:16]
 
             for ec in ECON_TYPES:
-                ec_list = chosen_recs if ec == "all" else [x for x in chosen_recs if x["econ"] == ec]
+                ec_list = chosen_all if ec == "all" else [x for x in side_recs if x["econ"] == ec and x["norm_path"]][:12]
                 paths[side][ec] = [
                     {
                         "demo_id": x["demo_id"],
@@ -1826,6 +2007,8 @@ class OpponentScoutingEngine:
             "site_anchors": {k: [round(v[0], 3), round(v[1], 3)] for k, v in anchors.items()},
             "zone_bubbles": zone_bubbles,
             "paths": paths,
+            "pistol_team_paths": pistol_team_paths,
+            "pistol_plants": pistol_plants,
         }
 
     # ------------------------------------------------------------------
@@ -1858,19 +2041,30 @@ class OpponentScoutingEngine:
         right = (ex - ux * head_len - px * (head_len * 0.55), ey - uy * head_len - py * (head_len * 0.55))
         draw.polygon([tip, left, right], fill=color)
 
-    def render_briefing_card_png(self, dossier: Dict[str, Any], side: str = "T") -> Path:
+    def render_briefing_card_png(self, dossier: Dict[str, Any], side: str = "T", econ_focus: str = "pistol") -> Path:
         if not dossier or not dossier.get("ok", True):
             raise ValueError(dossier.get("error", "无效的情报简报数据") if isinstance(dossier, dict) else "无效的情报简报数据")
 
         side_u = "CT" if str(side).upper() == "CT" else "T"
+        focus = str(econ_focus or "pistol").lower()
+        if focus not in ("pistol", "force", "full", "all"):
+            focus = "pistol"
+        # Graceful fallback if chosen focus has 0 rounds
+        preds = dossier.get("predictions", {}).get(side_u, {})
+        if focus != "all" and int((preds.get(focus) or {}).get("n") or 0) <= 0:
+            focus = "all"
+
         map_name = str(dossier.get("map_name") or "de_mirage")
         map_cn = str(dossier.get("map_cn") or MAP_CN.get(map_name, map_name))
         target = dossier.get("target") or {}
         t_name = str(target.get("name") or "Unknown")
         safe_name = _safe_filename_part(t_name)
 
+        focus_tag_map = {"pistol": "手枪局", "force": "强起局", "full": "长枪Timing", "all": "全局"}
+        focus_cn = focus_tag_map.get(focus, "手枪局")
+
         self.cards_dir.mkdir(parents=True, exist_ok=True)
-        out_path = self.cards_dir / f"{map_name}_{safe_name}_{side_u}_赛前简报.png"
+        out_path = self.cards_dir / f"{map_name}_{safe_name}_{side_u}_{focus_cn}_赛前简报.png"
 
         W, H = 1440, 920
         accent = (245, 158, 11) if side_u == "T" else (56, 189, 248)
@@ -1928,16 +2122,40 @@ class OpponentScoutingEngine:
         draw.text((meta_x, 30), _truncate_text(draw, meta_str, f_sub, 560), font=f_sub, fill=(148, 163, 184, 255))
 
         # Top-right KPI pills
-        preds = dossier.get("predictions", {}).get(side_u, {})
         all_pred = preds.get("all", {})
+        focus_pred = preds.get(focus, all_pred)
         pace = dossier.get("details", {}).get("opening_pace", {}).get(side_u, {})
         ct_agg = dossier.get("details", {}).get("ct_aggression", {})
-        kpi_items = [
-            ("胜率", f"{all_pred.get('win_rate_pct', 0):.0f}%", (52, 211, 153)),
-            ("首杀均时", f"{pace.get('avg_first_kill_sec', 0):.1f}s", (248, 250, 252)),
-            ("节奏", str(pace.get("style_tag", "-")), accent),
-            ("CT前压率", f"{ct_agg.get('team_push_pct', 0):.0f}%", (248, 113, 113)),
-        ]
+        gun_t = (dossier.get("details", {}).get("gun_timing") or {}).get(side_u, {})
+        if focus == "full" and gun_t.get("n", 0) > 0:
+            if side_u == "T":
+                kpi_items = [
+                    ("长枪胜率", f"{focus_pred.get('win_rate_pct', 0):.0f}%", (52, 211, 153)),
+                    ("先抢中率", f"{gun_t.get('mid_control_pct', 0)}%", (167, 139, 250)),
+                    ("首杀均时", f"{gun_t.get('avg_first_kill_sec', 0):.1f}s", (248, 250, 252)),
+                    ("下包均时", f"{gun_t.get('avg_plant_sec', 0):.0f}s" if gun_t.get("avg_plant_sec") else "-", accent),
+                ]
+            else:
+                kpi_items = [
+                    ("长枪胜率", f"{focus_pred.get('win_rate_pct', 0):.0f}%", (52, 211, 153)),
+                    ("首杀均时", f"{gun_t.get('avg_first_kill_sec', 0):.1f}s", (248, 250, 252)),
+                    ("首道具", f"{gun_t.get('avg_first_util_sec', 0):.1f}s", accent),
+                    ("长枪前压", f"{gun_t.get('early_push_pct', 0)}%", (248, 113, 113)),
+                ]
+        elif focus == "pistol" and focus_pred.get("n", 0) > 0:
+            kpi_items = [
+                ("手枪胜率", f"{focus_pred.get('win_rate_pct', 0):.0f}%", (52, 211, 153)),
+                ("手枪样本", f"{focus_pred.get('n', 0)}局", (244, 114, 182)),
+                ("主倾向", str(focus_pred.get("top_zone", "-")), accent),
+                ("CT前压率", f"{ct_agg.get('team_push_pct', 0):.0f}%", (248, 113, 113)),
+            ]
+        else:
+            kpi_items = [
+                ("胜率", f"{all_pred.get('win_rate_pct', 0):.0f}%", (52, 211, 153)),
+                ("首杀均时", f"{pace.get('avg_first_kill_sec', 0):.1f}s", (248, 250, 252)),
+                ("节奏", str(pace.get("style_tag", "-")), accent),
+                ("CT前压率", f"{ct_agg.get('team_push_pct', 0):.0f}%", (248, 113, 113)),
+            ]
         kx = W - 32
         for k_label, k_val, k_col in reversed(kpi_items):
             kw = max(96, int(max(_text_width(draw, k_val, f_bold15), _text_width(draw, k_label, f_reg12)) + 28))
@@ -1984,25 +2202,58 @@ class OpponentScoutingEngine:
 
         ro = dossier.get("radar_overlay") or {}
         anchors = ro.get("site_anchors") or {}
-        side_paths = (ro.get("paths") or {}).get(side_u, {}).get("all", [])
 
-        # 1) Draw sampled target opening routes
-        for p_rec in side_paths:
-            pts = p_rec.get("pts") or []
-            if len(pts) < 2:
-                continue
-            ecol = ECON_COLORS.get(p_rec.get("econ", "full"), (148, 163, 184))
-            px_pts = [(float(pt[0]) * rsize, float(pt[1]) * rsize) for pt in pts]
-            od.line(px_pts, fill=(*ecol, 115), width=2)
-            # Small end dot
-            ex, ey = px_pts[-1]
-            od.ellipse([(ex - 3, ey - 3), (ex + 3, ey + 3)], fill=(*ecol, 195))
+        # 1) Draw focused opening routes (Pistol Focus draws ALL 5 TEAMMATES + C4 plant diamonds!)
+        if focus == "pistol":
+            p_rounds = (ro.get("pistol_team_paths") or {}).get(side_u) or []
+            # Draw 4 teammates first (translucent teal/amber), then target player on top (bright magenta)
+            mate_col = (56, 189, 248) if side_u == "CT" else (251, 191, 36)
+            for pr in p_rounds[:8]:
+                for pl in pr.get("players") or []:
+                    if pl.get("is_target"):
+                        continue
+                    pts = pl.get("pts") or []
+                    if len(pts) < 2:
+                        continue
+                    px_pts = [(float(pt[0]) * rsize, float(pt[1]) * rsize) for pt in pts]
+                    od.line(px_pts, fill=(*mate_col, 95), width=2)
+                    ex, ey = px_pts[-1]
+                    od.ellipse([(ex - 2.5, ey - 2.5), (ex + 2.5, ey + 2.5)], fill=(*mate_col, 155))
+            for pr in p_rounds[:8]:
+                for pl in pr.get("players") or []:
+                    if not pl.get("is_target"):
+                        continue
+                    pts = pl.get("pts") or []
+                    if len(pts) < 2:
+                        continue
+                    px_pts = [(float(pt[0]) * rsize, float(pt[1]) * rsize) for pt in pts]
+                    od.line(px_pts, fill=(244, 114, 182, 215), width=3)
+                    ex, ey = px_pts[-1]
+                    od.ellipse([(ex - 4, ey - 4), (ex + 4, ey + 4)], fill=(244, 114, 182, 250), outline=(255, 255, 255, 220), width=1)
+            # Draw C4 bomb plant diamonds for T pistol rounds
+            if side_u == "T":
+                for bp in (ro.get("pistol_plants") or {}).get("T") or []:
+                    bpt = bp.get("pt") or []
+                    if len(bpt) >= 2:
+                        bx, by = float(bpt[0]) * rsize, float(bpt[1]) * rsize
+                        od.polygon([(bx, by - 7), (bx + 7, by), (bx, by + 7), (bx - 7, by)], fill=(239, 68, 68, 240), outline=(255, 255, 255, 235))
+        else:
+            side_paths = (ro.get("paths") or {}).get(side_u, {}).get(focus, [])
+            for p_rec in side_paths:
+                pts = p_rec.get("pts") or []
+                if len(pts) < 2:
+                    continue
+                ecol = ECON_COLORS.get(p_rec.get("econ", "full"), (148, 163, 184))
+                px_pts = [(float(pt[0]) * rsize, float(pt[1]) * rsize) for pt in pts]
+                od.line(px_pts, fill=(*ecol, 125), width=2)
+                ex, ey = px_pts[-1]
+                od.ellipse([(ex - 3, ey - 3), (ex + 3, ey + 3)], fill=(*ecol, 200))
 
-        # 2) Opening direction arrows from spawn to macro zones
+        # 2) Opening direction arrows from spawn to macro zones (driven by focus_pred!)
         spawn_key = "T_SPAWN" if side_u == "T" else "CT_SPAWN"
         sp_norm = anchors.get(spawn_key, [0.5, 0.5])
         sp_px = (float(sp_norm[0]) * rsize, float(sp_norm[1]) * rsize)
-        macro_probs = all_pred.get("macro_probs", {"A区": 0, "中路": 0, "B区": 0})
+        macro_probs = focus_pred.get("macro_probs", {"A区": 0, "中路": 0, "B区": 0})
 
         for site in MACRO_SITES:
             anc = anchors.get(site, [0.5, 0.5])
@@ -2020,14 +2271,14 @@ class OpponentScoutingEngine:
         sp_lbl = "T起点" if side_u == "T" else "CT起点"
         od.text((max(8, min(rsize - 48, sp_px[0] - 18)), max(8, min(rsize - 22, sp_px[1] + 10))), sp_lbl, font=f_ring_sub, fill=(248, 250, 252, 235))
 
-        # 3) Translucent zone probability rings (draw rings + centroid dot first, then pills on top!)
-        top_bubbles = (ro.get("zone_bubbles") or {}).get(side_u, {}).get("all", [])
+        # 3) Translucent zone probability rings (driven by focus_pred!)
+        top_bubbles = (ro.get("zone_bubbles") or {}).get(side_u, {}).get(focus, [])
         ring_label_specs = []
         for site in MACRO_SITES:
             anc = anchors.get(site, [0.5, 0.5])
             ax, ay = float(anc[0]) * rsize, float(anc[1]) * rsize
             pct = int(macro_probs.get(site, 0))
-            cnt = int(all_pred.get("counts", {}).get(site, 0))
+            cnt = int(focus_pred.get("counts", {}).get(site, 0))
             sc = SITE_COLORS[site]
             rad = 28 + int(pct * 0.58)
             fill_a = 28 + int(pct * 0.9)
@@ -2046,7 +2297,7 @@ class OpponentScoutingEngine:
             # Label pill centered at ring (clamped inside radar)
             lbl_main = f"{site} {pct}%"
             if side_u == "CT":
-                avg_d = float((all_pred.get("avg_defenders") or {}).get(site, 0.0))
+                avg_d = float((focus_pred.get("avg_defenders") or {}).get(site, 0.0))
                 lbl_sub = f"均{avg_d:.1f}人"
             else:
                 lbl_sub = f"{cnt}回合"
@@ -2097,11 +2348,25 @@ class OpponentScoutingEngine:
         draw.rounded_rectangle([(rx0 - 1, ry0 - 1), (rx0 + rsize + 1, ry0 + rsize + 1)], radius=14, outline=(51, 65, 85, 255), width=2)
         canvas.paste(radar_bg, (rx0, ry0))
 
-        # Radar corner overlay title (explicitly distinguish 5-man big rings vs target player's thin lines!)
-        if side_u == "CT":
-            r_title = f"全队布防兵力(大圆) + 本人前13s路线(细线 · {all_pred.get('n', 0)}回合)"
+        # Radar corner overlay title (explicitly shows Pistol 5-man vs Gun Timing vs All!)
+        fn_val = int(focus_pred.get("n") or 0)
+        if focus == "pistol":
+            if side_u == "CT":
+                r_title = f"手枪局专项 · 全队5人开局布防(7-13s · {fn_val}局)"
+            else:
+                r_title = f"手枪局专项 · 全队5人走位与落点({fn_val}局)"
+        elif focus == "full":
+            if side_u == "CT":
+                r_title = f"长枪局布防兵力(大圆) + 本人前13s路线({fn_val}回合)"
+            else:
+                r_title = f"长枪局落点概率(大圆) + 本人前18s路线({fn_val}回合)"
+        elif focus == "force":
+            r_title = f"强起局专项 · 全队倾向与本人路线({fn_val}回合)"
         else:
-            r_title = f"全队落点概率(大圆) + 本人前18s路线(细线 · {all_pred.get('n', 0)}回合)"
+            if side_u == "CT":
+                r_title = f"全局布防兵力(大圆) + 本人前13s路线({fn_val}回合)"
+            else:
+                r_title = f"全局落点概率(大圆) + 本人前18s路线({fn_val}回合)"
         rtw = _text_width(draw, r_title, f_bold14) + 22
         draw.rounded_rectangle([(rx0 + 12, ry0 + 12), (rx0 + 12 + rtw, ry0 + 42)], radius=7, fill=(11, 18, 32, 220), outline=(71, 85, 105, 190), width=1)
         draw.text((rx0 + 23, ry0 + 19), r_title, font=f_bold14, fill=(226, 232, 240, 255))
@@ -2109,12 +2374,24 @@ class OpponentScoutingEngine:
         # Radar bottom legend strip (y: 842..888)
         draw.rounded_rectangle([(rx0, 842), (rx0 + rsize, 888)], radius=10, fill=(15, 23, 42, 240), outline=(51, 65, 85, 200), width=1)
         lg_x = rx0 + 14
-        draw.text((lg_x, 857), "细线=本人:", font=f_reg12, fill=(148, 163, 184, 255))
-        lg_x += 66
-        for lbl, col in [("手枪", ECON_COLORS["pistol"]), ("强起", ECON_COLORS["force"]), ("长枪", ECON_COLORS["full"]), ("ECO", ECON_COLORS["eco"])]:
-            draw.line([(lg_x, 865), (lg_x + 18, 865)], fill=(*col, 230), width=3)
-            draw.text((lg_x + 23, 857), lbl, font=f_reg12, fill=(203, 213, 225, 255))
-            lg_x += 60
+        if focus == "pistol":
+            mate_col = (56, 189, 248) if side_u == "CT" else (251, 191, 36)
+            draw.line([(lg_x, 865), (lg_x + 20, 865)], fill=(244, 114, 182, 245), width=3)
+            draw.text((lg_x + 25, 857), "目标本人", font=f_reg12, fill=(244, 114, 182, 255))
+            lg_x += 92
+            draw.line([(lg_x, 865), (lg_x + 20, 865)], fill=(*mate_col, 210), width=2)
+            draw.text((lg_x + 25, 857), "其余4名队友", font=f_reg12, fill=(203, 213, 225, 255))
+            lg_x += 108
+            if side_u == "T":
+                draw.polygon([(lg_x + 6, 859), (lg_x + 12, 865), (lg_x + 6, 871), (lg_x, 865)], fill=(239, 68, 68, 240), outline=(255, 255, 255, 220))
+                draw.text((lg_x + 18, 857), "手枪下包点", font=f_reg12, fill=(248, 113, 113, 255))
+        else:
+            draw.text((lg_x, 857), "细线=本人:", font=f_reg12, fill=(148, 163, 184, 255))
+            lg_x += 66
+            for lbl, col in [("手枪", ECON_COLORS["pistol"]), ("强起", ECON_COLORS["force"]), ("长枪", ECON_COLORS["full"]), ("ECO", ECON_COLORS["eco"])]:
+                draw.line([(lg_x, 865), (lg_x + 18, 865)], fill=(*col, 230), width=3)
+                draw.text((lg_x + 23, 857), lbl, font=f_reg12, fill=(203, 213, 225, 255))
+                lg_x += 60
         match_ids = " / ".join(m["demo_id"][:6] for m in (dossier.get("matches") or [])[:3])
         m_txt = f"去重源: {match_ids}"
         draw.text((rx0 + rsize - _text_width(draw, m_txt, f_reg12) - 16, 857), m_txt, font=f_reg12, fill=(100, 116, 139, 255))
@@ -2149,7 +2426,14 @@ class OpponentScoutingEngine:
             conf = str(cell.get("confidence") or "低")
             conf_col = (52, 211, 153) if conf == "高" else ((251, 191, 36) if conf == "中" else (148, 163, 184))
 
-            draw.rounded_rectangle([(cx0 + 16, ry), (cx0 + cw - 16, ry + 66)], radius=10, fill=(23, 33, 52, 235), outline=(51, 65, 85, 160), width=1)
+            is_hi = (ec_key == focus)
+            draw.rounded_rectangle(
+                [(cx0 + 16, ry), (cx0 + cw - 16, ry + 66)],
+                radius=10,
+                fill=(28, 40, 62, 245) if is_hi else (23, 33, 52, 235),
+                outline=(*accent, 235) if is_hi else (51, 65, 85, 160),
+                width=2 if is_hi else 1,
+            )
             draw.text((cx0 + 28, ry + 8), f"{ec_title}  (n={n_val})", font=f_bold14, fill=(241, 245, 249, 255))
 
             # Confidence pill (pre-blended RGB so Pillow 13 renders text cleanly)
@@ -2196,10 +2480,19 @@ class OpponentScoutingEngine:
         draw.rectangle([(cx0 + 16, c2y0 + 16), (cx0 + 21, c2y0 + 36)], fill=(52, 211, 153, 255))
         draw.text((cx0 + 30, c2y0 + 15), "关键习惯细节 & 前 4 分针对建议 (3:0 / 4:0)", font=f_sec, fill=(248, 250, 252, 255))
 
-        # Mini stat banner inside Card 2
-        if side_u == "T":
+        # Mini stat banner inside Card 2 (show Gun Timing when full/T, or Pistol/CT focus)
+        if focus == "full" and gun_t.get("n", 0) > 0:
+            if side_u == "T":
+                phs = gun_t.get("phases") or []
+                short_lbls = {"fast": "快攻<32s", "mid": "中控32-58s", "late": "压哨>58s"}
+                ph_txt = " | ".join(f"{short_lbls.get(p['key'], p['key'])} {p['pct']}%({p['top_site'].replace('区','')})" for p in phs)
+                pl_s = f"{gun_t.get('avg_plant_sec', 0):.0f}s" if gun_t.get("avg_plant_sec") else "-"
+                mini_line = f"Timing: {ph_txt} | 首道具{gun_t.get('avg_first_util_sec', 0)}s / 下包{pl_s}"
+            else:
+                mini_line = f"长枪Timing: 首道具 {gun_t.get('avg_first_util_sec', 0)}s | 前压 {gun_t.get('early_push_pct', 0)}% ({gun_t.get('push_window', '-')}, {gun_t.get('top_push_zone', '-')})"
+        elif side_u == "T":
             pc = all_pred.get("plant_counts", {"A区": 0, "B区": 0})
-            mini_line = f"节奏: {pace.get('style_tag', '-')} | 首杀 {pace.get('avg_first_kill_sec', 0)}s | 15s前压 {pace.get('avg_opening_depth', 0)}u | 下包 A:{pc.get('A区',0)} / B:{pc.get('B区',0)}"
+            mini_line = f"节奏: {pace.get('style_tag', '-')} | 首杀 {pace.get('avg_first_kill_sec', 0)}s | 下包均时 {gun_t.get('avg_plant_sec', 0)}s | 下包 A:{pc.get('A区',0)} / B:{pc.get('B区',0)}"
         else:
             mini_line = f"CT前压率: 全队{ct_agg.get('team_push_pct',0):.0f}% / 本人{ct_agg.get('target_push_pct',0):.0f}% | 高频前压点: {ct_agg.get('favorite_team_zone', '-')} | 阵型: {all_pred.get('avg_shape', '-')}"
         draw.rounded_rectangle([(cx0 + 16, c2y0 + 48), (cx0 + cw - 16, c2y0 + 76)], radius=7, fill=(30, 41, 59, 230))

@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>CS2 TACTICAL WAR ROOM · 手枪局与路线复盘台</title>
-  <link rel="stylesheet" href="/styles.css?v=16" />
+  <link rel="stylesheet" href="/styles.css?v=18" />
 </head>
 <body>
   <!-- Top Broadcast Command Bar -->
@@ -813,11 +813,18 @@
                     <button class="seg-btn active" data-side="T">进攻端 T</button>
                     <button class="seg-btn" data-side="CT">防守端 CT</button>
                   </div>
+                  <div class="segmented" id="scoutFocusGroup">
+                    <button class="seg-btn active" data-focus="pistol">手枪局专项</button>
+                    <button class="seg-btn" data-focus="full">长枪 Timing</button>
+                    <button class="seg-btn" data-focus="force">强起局</button>
+                    <button class="seg-btn" data-focus="all">全局</button>
+                  </div>
                   <button class="btn btn-sm btn-primary" id="btnGenScoutCard">刷新简报图</button>
                   <button class="btn btn-sm btn-accent hidden" id="btnOpenScoutCardFile">定位当前图</button>
                   <button class="btn btn-sm btn-glass" id="btnExportDualCards" title="一键同时导出进攻端 T 与防守端 CT 两张赛前简报图发队友">导出 T+CT 双面简报</button>
                 </div>
               </div>
+              <div id="scoutMatchFilterBar" class="scout-match-chips"></div>
             </div>
 
             <!-- Inline Shareable PNG Briefing Card Preview -->
@@ -827,8 +834,14 @@
 
             <!-- Economy-by-Side Direction Predictions -->
             <div class="status-card">
-              <div class="sc-label">分经济大方向概率预测（手枪局 / 强起局 / 长枪局）</div>
+              <div class="sc-label">分经济大方向概率预测（手枪局重点 · 强起局 · 长枪局）</div>
               <div id="scoutPredBars" class="scout-pred-list"></div>
+            </div>
+
+            <!-- Gun-Round Timing Analysis Card -->
+            <div class="status-card" id="scoutGunTimingCard">
+              <div class="sc-label">长枪局 Timing 节奏拆解（开局抢图 · 爆弹三段窗口 · CT 前压窗口）</div>
+              <div id="scoutGunTimingBody" class="scout-playbook-list"></div>
             </div>
 
             <!-- Early 3-0 / 4-0 Snowball Counter-Strat Playbook -->
@@ -953,7 +966,7 @@
     </div>
   </div>
 
-  <script src="/radar.js?v=17"></script>
-  <script src="/app.js?v=17"></script>
+  <script src="/radar.js?v=18"></script>
+  <script src="/app.js?v=18"></script>
 </body>
 </html>
