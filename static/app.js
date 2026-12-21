@@ -3271,6 +3271,14 @@
         const confCls = cell.confidence === '高' ? 'ok' : (cell.confidence === '中' ? 'warn' : '');
         const row = document.createElement('div');
         row.className = 'scout-pred-row';
+        const pistolSub = (ek === 'pistol' && Array.isArray(cell.pistol_details) && cell.pistol_details.length)
+          ? `<div class="sc-sub" style="margin-top:2px;font-family:var(--mono);font-size:11px;">逐局核对：${cell.pistol_details.map((pr) => {
+              const tag = scoutSide === 'T'
+                ? `${pr.via_mid && pr.team_macro !== '中路' ? '中夹' : ''}${pr.team_macro}${pr.bomb_site ? `(包${pr.bomb_site[0]})` : ''}`
+                : pr.lane_shape;
+              return `${pr.demo_id} R${pr.round_num} ${tag}`;
+            }).join(' · ')}</div>`
+          : '';
         row.innerHTML = `
           <div class="scout-pred-head">
             <div><strong>${cell.econ_label}</strong> <span class="hint">(n=${cell.n})</span> · ${cell.prediction_headline}</div>
@@ -3281,6 +3289,7 @@
             ${pM > 0 ? `<div class="scout-bar-seg seg-mid" style="width:${pM}%">${pM >= 12 ? `中路 ${pM}%` : ''}</div>` : ''}
             ${pB > 0 ? `<div class="scout-bar-seg seg-b" style="width:${pB}%">${pB >= 12 ? `B区 ${pB}%` : ''}</div>` : ''}
           </div>
+          ${pistolSub}
         `;
         predBox.appendChild(row);
       }

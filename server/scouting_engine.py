@@ -969,6 +969,20 @@ class OpponentScoutingEngine:
                 heavy = "B区" if pb > pa else "A区"
                 headline = f"偏重 {heavy} 布防 ({avg_shape}) · 本人常守 {top_subzone}{sample_note}"
 
+        pistol_details: List[Dict[str, Any]] = []
+        if econ == "pistol":
+            for x in recs:
+                pistol_details.append({
+                    "demo_id": x["demo_id"][:6],
+                    "round_num": x["round_num"],
+                    "team_macro": x["team_macro"],
+                    "bomb_site": x.get("bomb_site") or "",
+                    "via_mid": bool(x.get("via_mid")),
+                    "lane_shape": x.get("lane_shape") or "",
+                    "target_subzone": x.get("target_subzone") or "",
+                    "is_win": bool(x.get("is_win")),
+                })
+
         return {
             "side": side,
             "econ": econ,
@@ -988,6 +1002,7 @@ class OpponentScoutingEngine:
             "top_subzone": top_subzone,
             "avg_shape": avg_shape,
             "ct_balanced": ct_balanced,
+            "pistol_details": pistol_details,
             "prediction_headline": headline,
             "confidence": confidence,
         }
@@ -1153,21 +1168,23 @@ class OpponentScoutingEngine:
                                 top_m = p_cnt.most_common(1)[0][0]
                                 commit_votes[top_m] += 1.0
 
-                        # Add actual combat kill coordinates during main engagement window
+                        # Add T-player death coordinates during main engagement window (avoid counting CT jungle/stairs deaths from Mid duels as T-side A hits!)
                         k_end = (fk_sec + 22.0) if fk_sec is not None else 55.0
                         for k in kills_list:
                             ksec = float(k.get("sec") or 999.0)
                             if ksec > k_end or k.get("vx") is None or k.get("vy") is None:
                                 continue
+                            if str(k.get("victim_team") or "").upper() != "T":
+                                continue
                             kz = self.classify_zone(resolved_map, float(k["vx"]), float(k["vy"]))
                             km = kz["macro"]
-                            commit_votes[km] += 1.35 if km in ("A区", "B区") else 0.55
+                            commit_votes[km] += 1.25 if km in ("A区", "B区") else 0.65
 
                         if sum(commit_votes.values()) > 0:
-                            # If clear site commitment exists, prefer A/B over transitional Mid
-                            if commit_votes["A区"] >= 2.5 and commit_votes["A区"] >= commit_votes["B区"] * 1.15 and commit_votes["A区"] >= commit_votes["中路"] * 0.75:
+                            # Symmetric A/B site commitment check over transitional Mid
+                            if commit_votes["A区"] >= 2.5 and commit_votes["A区"] > commit_votes["B区"] * 1.15 and commit_votes["A区"] >= commit_votes["中路"] * 0.85:
                                 team_macro = "A区"
-                            elif commit_votes["B区"] >= 2.5 and commit_votes["B区"] > commit_votes["A区"] * 1.15 and commit_votes["B区"] >= commit_votes["中路"] * 0.75:
+                            elif commit_votes["B区"] >= 2.5 and commit_votes["B区"] > commit_votes["A区"] * 1.15 and commit_votes["B区"] >= commit_votes["中路"] * 0.85:
                                 team_macro = "B区"
                             else:
                                 team_macro = max(MACRO_SITES, key=lambda k: (commit_votes[k], macro_votes[k]))
@@ -1342,12 +1359,12 @@ class OpponentScoutingEngine:
                         "det_z": float(lu.get("det_z")) if lu.get("det_z") is not None else None,
                     })
 
-                # Downsample normalized opening path for radar overlay
+                # Downsample clean pre-rotation opening path for radar overlay (CT: 0..13s, T: 0..18s)
+                path_cutoff = 13.0 if side == "CT" else 18.0
                 norm_path = []
-                for idx_pt, pt in enumerate(target_pts):
-                    if len(pt) < 4 or float(pt[3]) > 24.0:
-                        continue
-                    if idx_pt % 2 == 0 or idx_pt == len(target_pts) - 1:
+                clipped_pts = [pt for pt in target_pts if len(pt) >= 4 and float(pt[3]) <= path_cutoff]
+                for idx_pt, pt in enumerate(clipped_pts):
+                    if idx_pt % 2 == 0 or idx_pt == len(clipped_pts) - 1:
                         nx, ny = self.world_to_norm(resolved_map, float(pt[0]), float(pt[1]))
                         norm_path.append([round(nx, 3), round(ny, 3), round(float(pt[3]), 1)])
 
@@ -2080,22 +2097,24 @@ class OpponentScoutingEngine:
         draw.rounded_rectangle([(rx0 - 1, ry0 - 1), (rx0 + rsize + 1, ry0 + rsize + 1)], radius=14, outline=(51, 65, 85, 255), width=2)
         canvas.paste(radar_bg, (rx0, ry0))
 
-        # Radar corner overlay title
+        # Radar corner overlay title (explicitly distinguish 5-man big rings vs target player's thin lines!)
         if side_u == "CT":
-            r_title = f"开局布防兵力与路线 (CT 7-13s · 共 {all_pred.get('n', 0)} 回合)"
+            r_title = f"全队布防兵力(大圆) + 本人前13s路线(细线 · {all_pred.get('n', 0)}回合)"
         else:
-            r_title = f"进攻落点概率与开局路线 (T 端 · 共 {all_pred.get('n', 0)} 回合)"
+            r_title = f"全队落点概率(大圆) + 本人前18s路线(细线 · {all_pred.get('n', 0)}回合)"
         rtw = _text_width(draw, r_title, f_bold14) + 22
         draw.rounded_rectangle([(rx0 + 12, ry0 + 12), (rx0 + 12 + rtw, ry0 + 42)], radius=7, fill=(11, 18, 32, 220), outline=(71, 85, 105, 190), width=1)
         draw.text((rx0 + 23, ry0 + 19), r_title, font=f_bold14, fill=(226, 232, 240, 255))
 
         # Radar bottom legend strip (y: 842..888)
         draw.rounded_rectangle([(rx0, 842), (rx0 + rsize, 888)], radius=10, fill=(15, 23, 42, 240), outline=(51, 65, 85, 200), width=1)
-        lg_x = rx0 + 16
-        for lbl, col in [("手枪局", ECON_COLORS["pistol"]), ("强起局", ECON_COLORS["force"]), ("长枪局", ECON_COLORS["full"]), ("ECO局", ECON_COLORS["eco"])]:
-            draw.line([(lg_x, 865), (lg_x + 22, 865)], fill=(*col, 230), width=3)
-            draw.text((lg_x + 28, 857), lbl, font=f_reg12, fill=(203, 213, 225, 255))
-            lg_x += 78
+        lg_x = rx0 + 14
+        draw.text((lg_x, 857), "细线=本人:", font=f_reg12, fill=(148, 163, 184, 255))
+        lg_x += 66
+        for lbl, col in [("手枪", ECON_COLORS["pistol"]), ("强起", ECON_COLORS["force"]), ("长枪", ECON_COLORS["full"]), ("ECO", ECON_COLORS["eco"])]:
+            draw.line([(lg_x, 865), (lg_x + 18, 865)], fill=(*col, 230), width=3)
+            draw.text((lg_x + 23, 857), lbl, font=f_reg12, fill=(203, 213, 225, 255))
+            lg_x += 60
         match_ids = " / ".join(m["demo_id"][:6] for m in (dossier.get("matches") or [])[:3])
         m_txt = f"去重源: {match_ids}"
         draw.text((rx0 + rsize - _text_width(draw, m_txt, f_reg12) - 16, 857), m_txt, font=f_reg12, fill=(100, 116, 139, 255))
