@@ -879,12 +879,13 @@ class ScoutHandler(BaseHTTPRequestHandler):
                 target_query = str(body.get("target_query", "")).strip()
                 side = str(body.get("side", "T")).upper()
                 econ_focus = str(body.get("econ_focus", "pistol")).lower()
+                route_style = str(body.get("route_style", "clean")).lower()
                 demo_ids = body.get("demo_ids") or None
                 dossier = body.get("dossier") or SCOUT.build_dossier(map_name=map_name, target_query=target_query, demo_ids=demo_ids)
                 if not dossier.get("ok"):
                     self._send_json(dossier, status=400)
                     return
-                png_path = SCOUT.render_briefing_card_png(dossier, side=side, econ_focus=econ_focus)
+                png_path = SCOUT.render_briefing_card_png(dossier, side=side, econ_focus=econ_focus, route_style=route_style)
                 url = f"/api/scouting/image?path={urllib.parse.quote(str(png_path))}&t={int(time.time())}"
                 self._send_json({"ok": True, "path": str(png_path), "url": url})
             except Exception as e:
@@ -898,12 +899,13 @@ class ScoutHandler(BaseHTTPRequestHandler):
                 target_query = str(body.get("target_query", "")).strip()
                 demo_ids = body.get("demo_ids") or None
                 econ_focus = str(body.get("econ_focus", "pistol")).lower()
+                route_style = str(body.get("route_style", "clean")).lower()
                 dossier = body.get("dossier") or SCOUT.build_dossier(map_name=map_name, target_query=target_query, demo_ids=demo_ids)
                 if not dossier.get("ok"):
                     self._send_json(dossier, status=400)
                     return
-                t_path = SCOUT.render_briefing_card_png(dossier, side="T", econ_focus=econ_focus)
-                ct_path = SCOUT.render_briefing_card_png(dossier, side="CT", econ_focus=econ_focus)
+                t_path = SCOUT.render_briefing_card_png(dossier, side="T", econ_focus=econ_focus, route_style=route_style)
+                ct_path = SCOUT.render_briefing_card_png(dossier, side="CT", econ_focus=econ_focus, route_style=route_style)
                 ts = int(time.time())
                 self._send_json({
                     "ok": True,

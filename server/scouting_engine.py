@@ -2041,7 +2041,153 @@ class OpponentScoutingEngine:
         right = (ex - ux * head_len - px * (head_len * 0.55), ey - uy * head_len - py * (head_len * 0.55))
         draw.polygon([tip, left, right], fill=color)
 
-    def render_briefing_card_png(self, dossier: Dict[str, Any], side: str = "T", econ_focus: str = "pistol") -> Path:
+    def _resample_path_2d(self, pts: List[List[float]], n_samples: int = 20) -> List[Tuple[float, float]]:
+        """Resample a normalized 2D polyline into `n_samples` uniform arc-length points."""
+        coords = [(float(p[0]), float(p[1])) for p in pts if len(p) >= 2]
+        if len(coords) < 2:
+            return coords
+        cum = [0.0]
+        for i in range(1, len(coords)):
+            cum.append(cum[-1] + math.hypot(coords[i][0] - coords[i - 1][0], coords[i][1] - coords[i - 1][1]))
+        total = cum[-1]
+        if total < 1e-4:
+            return [coords[0]] * n_samples
+        out: List[Tuple[float, float]] = []
+        seg = 0
+        for k in range(n_samples):
+            target = total * k / max(1, n_samples - 1)
+            while seg < len(cum) - 2 and cum[seg + 1] < target:
+                seg += 1
+            span = max(1e-6, cum[seg + 1] - cum[seg])
+            u = max(0.0, min(1.0, (target - cum[seg]) / span))
+            x = coords[seg][0] + (coords[seg + 1][0] - coords[seg][0]) * u
+            y = coords[seg][1] + (coords[seg + 1][1] - coords[seg][1]) * u
+            out.append((x, y))
+        return out
+
+    def _chaikin_smooth(self, pts: List[Tuple[float, float]], passes: int = 2) -> List[Tuple[float, float]]:
+        """Chaikin corner-cutting smoother to turn jagged tick paths into clean broadcast curves."""
+        cur = list(pts)
+        for _ in range(passes):
+            if len(cur) < 3:
+                break
+            nxt = [cur[0]]
+            for i in range(len(cur) - 1):
+                p0, p1 = cur[i], cur[i + 1]
+                nxt.append((0.75 * p0[0] + 0.25 * p1[0], 0.75 * p0[1] + 0.25 * p1[1]))
+                nxt.append((0.25 * p0[0] + 0.75 * p1[0], 0.25 * p0[1] + 0.75 * p1[1]))
+            nxt.append(cur[-1])
+            cur = nxt
+        return cur
+
+    def _bundle_flow_corridors(
+        self,
+        map_name: str,
+        raw_paths: List[List[List[float]]],
+        max_corridors: int = 4,
+    ) -> List[Dict[str, Any]]:
+        """
+        Cluster raw jagged paths into at most `max_corridors` clean medoid corridor ribbons.
+        Using the true medoid path (smoothed via Chaikin) ensures corridors follow real CS2 hallways
+        and never cut through walls!
+        """
+        resampled: List[Tuple[List[Tuple[float, float]], str]] = []
+        for pts in raw_paths:
+            rp = self._resample_path_2d(pts, 18)
+            if len(rp) < 4:
+                continue
+            # Ignore tiny stationary jiggles near spawn
+            if math.hypot(rp[-1][0] - rp[0][0], rp[-1][1] - rp[0][1]) < 0.09:
+                continue
+            end_z = self.classify_norm_zone(map_name, rp[-1][0], rp[-1][1])
+            resampled.append((rp, end_z["macro"]))
+
+        if not resampled:
+            return []
+
+        def _path_dist(a: List[Tuple[float, float]], b: List[Tuple[float, float]]) -> float:
+            # Focus on mid-to-end trajectory similarity
+            s = 0.0
+            for i in range(3, len(a)):
+                s += math.hypot(a[i][0] - b[i][0], a[i][1] - b[i][1])
+            return s / max(1, len(a) - 3)
+
+        clusters: List[Dict[str, Any]] = []
+        for rp, macro in resampled:
+            best_c = None
+            best_d = float("inf")
+            for cl in clusters:
+                if cl["macro"] != macro:
+                    continue
+                d = _path_dist(rp, cl["rep"])
+                if d < best_d:
+                    best_d = d
+                    best_c = cl
+            if best_c is not None and best_d <= 0.115:
+                best_c["items"].append(rp)
+            else:
+                clusters.append({"macro": macro, "rep": rp, "items": [rp]})
+
+        clusters.sort(key=lambda c: len(c["items"]), reverse=True)
+        total = len(resampled)
+        out: List[Dict[str, Any]] = []
+        for cl in clusters[:max_corridors]:
+            items = cl["items"]
+            # Drop single-player stray noise if we already have strong main corridors
+            if len(items) == 1 and total >= 8 and len(out) >= 2:
+                continue
+            # Pick true medoid path (minimizes sum of distances to cluster members -> stays inside hallways!)
+            medoid = min(items, key=lambda cand: sum(_path_dist(cand, other) for other in items))
+            # Downsample slightly before Chaikin to iron out micro-wiggles cleanly
+            coarse = [medoid[i] for i in range(0, len(medoid), 2)]
+            if coarse[-1] != medoid[-1]:
+                coarse.append(medoid[-1])
+            smooth = self._chaikin_smooth(coarse, passes=2)
+            out.append({
+                "macro": cl["macro"],
+                "count": len(items),
+                "share": len(items) / float(max(1, total)),
+                "pts": smooth,
+            })
+        return out
+
+    def _draw_flow_ribbon(
+        self,
+        draw: ImageDraw.ImageDraw,
+        px_pts: List[Tuple[float, float]],
+        color_rgb: Tuple[int, int, int],
+        width: int = 5,
+        alpha: int = 205,
+    ) -> None:
+        """Draw a smooth translucent glowing tactical corridor curve with a crisp arrowhead tip."""
+        if len(px_pts) < 3:
+            return
+        # Soft outer glow halo
+        draw.line(px_pts, fill=(*color_rgb, max(28, alpha // 5)), width=width + 8, joint="curve")
+        draw.line(px_pts, fill=(*color_rgb, max(55, alpha // 3)), width=width + 3, joint="curve")
+        # Core clean ribbon
+        draw.line(px_pts, fill=(*color_rgb, alpha), width=width, joint="curve")
+        # Crisp directional arrowhead aligned with real hallway tangent at the end
+        ex, ey = px_pts[-1]
+        bx, by = px_pts[max(0, len(px_pts) - 5)]
+        dx, dy = ex - bx, ey - by
+        dist = math.hypot(dx, dy)
+        if dist >= 4.0:
+            ux, uy = dx / dist, dy / dist
+            px, py = -uy, ux
+            hlen = 11.0 + width * 1.15
+            tip = (ex + ux * 5.0, ey + uy * 5.0)
+            left = (ex - ux * hlen + px * (hlen * 0.52), ey - uy * hlen + py * (hlen * 0.52))
+            right = (ex - ux * hlen - px * (hlen * 0.52), ey - uy * hlen - py * (hlen * 0.52))
+            draw.polygon([tip, left, right], fill=(*color_rgb, min(245, alpha + 30)))
+
+    def render_briefing_card_png(
+        self,
+        dossier: Dict[str, Any],
+        side: str = "T",
+        econ_focus: str = "pistol",
+        route_style: str = "clean",
+    ) -> Path:
         if not dossier or not dossier.get("ok", True):
             raise ValueError(dossier.get("error", "无效的情报简报数据") if isinstance(dossier, dict) else "无效的情报简报数据")
 
@@ -2049,6 +2195,9 @@ class OpponentScoutingEngine:
         focus = str(econ_focus or "pistol").lower()
         if focus not in ("pistol", "force", "full", "all"):
             focus = "pistol"
+        rstyle = str(route_style or "clean").lower()
+        if rstyle not in ("clean", "minimal", "raw"):
+            rstyle = "clean"
         # Graceful fallback if chosen focus has 0 rounds
         preds = dossier.get("predictions", {}).get(side_u, {})
         if focus != "all" and int((preds.get(focus) or {}).get("n") or 0) <= 0:
@@ -2202,87 +2351,110 @@ class OpponentScoutingEngine:
 
         ro = dossier.get("radar_overlay") or {}
         anchors = ro.get("site_anchors") or {}
-
-        # 1) Draw focused opening routes (Pistol Focus draws ALL 5 TEAMMATES + C4 plant diamonds!)
-        if focus == "pistol":
-            p_rounds = (ro.get("pistol_team_paths") or {}).get(side_u) or []
-            # Draw 4 teammates first (translucent teal/amber), then target player on top (bright magenta)
-            mate_col = (56, 189, 248) if side_u == "CT" else (251, 191, 36)
-            for pr in p_rounds[:8]:
-                for pl in pr.get("players") or []:
-                    if pl.get("is_target"):
-                        continue
-                    pts = pl.get("pts") or []
-                    if len(pts) < 2:
-                        continue
-                    px_pts = [(float(pt[0]) * rsize, float(pt[1]) * rsize) for pt in pts]
-                    od.line(px_pts, fill=(*mate_col, 95), width=2)
-                    ex, ey = px_pts[-1]
-                    od.ellipse([(ex - 2.5, ey - 2.5), (ex + 2.5, ey + 2.5)], fill=(*mate_col, 155))
-            for pr in p_rounds[:8]:
-                for pl in pr.get("players") or []:
-                    if not pl.get("is_target"):
-                        continue
-                    pts = pl.get("pts") or []
-                    if len(pts) < 2:
-                        continue
-                    px_pts = [(float(pt[0]) * rsize, float(pt[1]) * rsize) for pt in pts]
-                    od.line(px_pts, fill=(244, 114, 182, 215), width=3)
-                    ex, ey = px_pts[-1]
-                    od.ellipse([(ex - 4, ey - 4), (ex + 4, ey + 4)], fill=(244, 114, 182, 250), outline=(255, 255, 255, 220), width=1)
-            # Draw C4 bomb plant diamonds for T pistol rounds
-            if side_u == "T":
-                for bp in (ro.get("pistol_plants") or {}).get("T") or []:
-                    bpt = bp.get("pt") or []
-                    if len(bpt) >= 2:
-                        bx, by = float(bpt[0]) * rsize, float(bpt[1]) * rsize
-                        od.polygon([(bx, by - 7), (bx + 7, by), (bx, by + 7), (bx - 7, by)], fill=(239, 68, 68, 240), outline=(255, 255, 255, 235))
-        else:
-            side_paths = (ro.get("paths") or {}).get(side_u, {}).get(focus, [])
-            for p_rec in side_paths:
-                pts = p_rec.get("pts") or []
-                if len(pts) < 2:
-                    continue
-                ecol = ECON_COLORS.get(p_rec.get("econ", "full"), (148, 163, 184))
-                px_pts = [(float(pt[0]) * rsize, float(pt[1]) * rsize) for pt in pts]
-                od.line(px_pts, fill=(*ecol, 125), width=2)
-                ex, ey = px_pts[-1]
-                od.ellipse([(ex - 3, ey - 3), (ex + 3, ey + 3)], fill=(*ecol, 200))
-
-        # 2) Opening direction arrows from spawn to macro zones (driven by focus_pred!)
         spawn_key = "T_SPAWN" if side_u == "T" else "CT_SPAWN"
         sp_norm = anchors.get(spawn_key, [0.5, 0.5])
         sp_px = (float(sp_norm[0]) * rsize, float(sp_norm[1]) * rsize)
         macro_probs = focus_pred.get("macro_probs", {"A区": 0, "中路": 0, "B区": 0})
 
-        for site in MACRO_SITES:
-            anc = anchors.get(site, [0.5, 0.5])
-            ax, ay = float(anc[0]) * rsize, float(anc[1]) * rsize
-            pct = int(macro_probs.get(site, 0))
-            if pct <= 0:
-                continue
-            sc = SITE_COLORS[site]
-            arrow_w = 2 + int(round(pct / 16.0))
-            arrow_a = min(230, 80 + int(pct * 2.2))
-            self._draw_arrow(od, sp_px, (ax, ay), (*sc, arrow_a), width=arrow_w, head_len=14 + arrow_w)
+        # 1) Draw routes according to route_style:
+        #    - "clean" (default): smooth bundled medoid hallway flow ribbons (zero spaghetti, no wall-cutting arrows!)
+        #    - "minimal": zero route lines — only clean macro arrows & rings
+        #    - "raw": full individual trajectories
+        corridors_drawn = 0
+        if rstyle == "clean":
+            raw_pool: List[List[List[float]]] = []
+            if focus == "pistol":
+                for pr in ((ro.get("pistol_team_paths") or {}).get(side_u) or [])[:10]:
+                    for pl in pr.get("players") or []:
+                        if len(pl.get("pts") or []) >= 2:
+                            raw_pool.append(pl["pts"])
+            else:
+                for p_rec in (ro.get("paths") or {}).get(side_u, {}).get(focus, []):
+                    if len(p_rec.get("pts") or []) >= 2:
+                        raw_pool.append(p_rec["pts"])
+
+            corridors = self._bundle_flow_corridors(map_name, raw_pool, max_corridors=4)
+            # Draw thinner corridors first, boldest main corridor on top
+            for corr in reversed(corridors):
+                c_col = SITE_COLORS.get(corr["macro"], accent)
+                px_pts = [(pt[0] * rsize, pt[1] * rsize) for pt in corr["pts"]]
+                w_rib = max(3, min(8, int(round(3 + corr["share"] * 7.5))))
+                a_rib = max(145, min(225, int(round(135 + corr["share"] * 100))))
+                self._draw_flow_ribbon(od, px_pts, c_col, width=w_rib, alpha=a_rib)
+                corridors_drawn += 1
+
+        elif rstyle == "raw":
+            if focus == "pistol":
+                p_rounds = (ro.get("pistol_team_paths") or {}).get(side_u) or []
+                mate_col = (56, 189, 248) if side_u == "CT" else (251, 191, 36)
+                for pr in p_rounds[:8]:
+                    for pl in pr.get("players") or []:
+                        if pl.get("is_target"):
+                            continue
+                        pts = pl.get("pts") or []
+                        if len(pts) < 2:
+                            continue
+                        px_pts = [(float(pt[0]) * rsize, float(pt[1]) * rsize) for pt in pts]
+                        od.line(px_pts, fill=(*mate_col, 80), width=2)
+                for pr in p_rounds[:8]:
+                    for pl in pr.get("players") or []:
+                        if not pl.get("is_target"):
+                            continue
+                        pts = pl.get("pts") or []
+                        if len(pts) < 2:
+                            continue
+                        px_pts = [(float(pt[0]) * rsize, float(pt[1]) * rsize) for pt in pts]
+                        od.line(px_pts, fill=(244, 114, 182, 200), width=3)
+            else:
+                side_paths = (ro.get("paths") or {}).get(side_u, {}).get(focus, [])
+                for p_rec in side_paths:
+                    pts = p_rec.get("pts") or []
+                    if len(pts) < 2:
+                        continue
+                    ecol = ECON_COLORS.get(p_rec.get("econ", "full"), (148, 163, 184))
+                    px_pts = [(float(pt[0]) * rsize, float(pt[1]) * rsize) for pt in pts]
+                    od.line(px_pts, fill=(*ecol, 115), width=2)
+
+        # Draw crisp C4 bomb plant diamonds for T pistol rounds
+        if focus == "pistol" and side_u == "T":
+            for bp in (ro.get("pistol_plants") or {}).get("T") or []:
+                bpt = bp.get("pt") or []
+                if len(bpt) >= 2:
+                    bx, by = float(bpt[0]) * rsize, float(bpt[1]) * rsize
+                    od.polygon([(bx, by - 7), (bx + 7, by), (bx, by + 7), (bx - 7, by)], fill=(239, 68, 68, 240), outline=(255, 255, 255, 235))
+
+        # 2) Draw straight macro arrows ONLY in "minimal" mode (or fallback if no corridors were drawn)
+        if rstyle == "minimal" or (rstyle == "clean" and corridors_drawn == 0):
+            for site in MACRO_SITES:
+                anc = anchors.get(site, [0.5, 0.5])
+                ax, ay = float(anc[0]) * rsize, float(anc[1]) * rsize
+                pct = int(macro_probs.get(site, 0))
+                if pct <= 0:
+                    continue
+                sc = SITE_COLORS[site]
+                arrow_w = 2 + int(round(pct / 16.0))
+                arrow_a = min(225, 85 + int(pct * 2.0))
+                self._draw_arrow(od, sp_px, (ax, ay), (*sc, arrow_a), width=arrow_w, head_len=14 + arrow_w)
 
         # Spawn marker dot
-        od.ellipse([(sp_px[0] - 8, sp_px[1] - 8), (sp_px[0] + 8, sp_px[1] + 8)], fill=(*accent, 230), outline=(255, 255, 255, 230), width=2)
+        od.ellipse([(sp_px[0] - 8, sp_px[1] - 8), (sp_px[0] + 8, sp_px[1] + 8)], fill=(*accent, 235), outline=(255, 255, 255, 235), width=2)
         sp_lbl = "T起点" if side_u == "T" else "CT起点"
         od.text((max(8, min(rsize - 48, sp_px[0] - 18)), max(8, min(rsize - 22, sp_px[1] + 10))), sp_lbl, font=f_ring_sub, fill=(248, 250, 252, 235))
 
-        # 3) Translucent zone probability rings (driven by focus_pred!)
+        # 3) Translucent zone probability rings (SKIP 0% zones to keep radar clutter-free!)
         top_bubbles = (ro.get("zone_bubbles") or {}).get(side_u, {}).get(focus, [])
         ring_label_specs = []
         for site in MACRO_SITES:
+            pct = int(macro_probs.get(site, 0))
+            if pct <= 0:
+                continue
             anc = anchors.get(site, [0.5, 0.5])
             ax, ay = float(anc[0]) * rsize, float(anc[1]) * rsize
-            pct = int(macro_probs.get(site, 0))
             cnt = int(focus_pred.get("counts", {}).get(site, 0))
             sc = SITE_COLORS[site]
-            rad = 28 + int(pct * 0.58)
-            fill_a = 28 + int(pct * 0.9)
-            od.ellipse([(ax - rad, ay - rad), (ax + rad, ay + rad)], fill=(*sc, min(115, fill_a)), outline=(*sc, 225), width=3)
+            rad = 26 + int(pct * 0.55)
+            fill_a = 26 + int(pct * 0.85)
+            od.ellipse([(ax - rad, ay - rad), (ax + rad, ay + rad)], fill=(*sc, min(110, fill_a)), outline=(*sc, 230), width=3)
             inner_r = max(14, rad - 8)
             od.ellipse([(ax - inner_r, ay - inner_r), (ax + inner_r, ay + inner_r)], outline=(*sc, 105), width=1)
             ring_label_specs.append((site, ax, ay, pct, cnt, sc))
@@ -2374,7 +2546,20 @@ class OpponentScoutingEngine:
         # Radar bottom legend strip (y: 842..888)
         draw.rounded_rectangle([(rx0, 842), (rx0 + rsize, 888)], radius=10, fill=(15, 23, 42, 240), outline=(51, 65, 85, 200), width=1)
         lg_x = rx0 + 14
-        if focus == "pistol":
+        if rstyle == "clean":
+            draw.text((lg_x, 857), "主干流向(粗细=频次):", font=f_reg12, fill=(148, 163, 184, 255))
+            lg_x += 128
+            for site in MACRO_SITES:
+                sc = SITE_COLORS[site]
+                draw.line([(lg_x, 865), (lg_x + 18, 865)], fill=(*sc, 235), width=4)
+                draw.text((lg_x + 22, 857), site, font=f_reg12, fill=(203, 213, 225, 255))
+                lg_x += 56
+            if focus == "pistol" and side_u == "T":
+                draw.polygon([(lg_x + 6, 859), (lg_x + 12, 865), (lg_x + 6, 871), (lg_x, 865)], fill=(239, 68, 68, 240), outline=(255, 255, 255, 220))
+                draw.text((lg_x + 18, 857), "下包点", font=f_reg12, fill=(248, 113, 113, 255))
+        elif rstyle == "minimal":
+            draw.text((lg_x, 857), "极简模式: 仅展示大方向概率箭头与常驻点位", font=f_reg12, fill=(203, 213, 225, 255))
+        elif focus == "pistol":
             mate_col = (56, 189, 248) if side_u == "CT" else (251, 191, 36)
             draw.line([(lg_x, 865), (lg_x + 20, 865)], fill=(244, 114, 182, 245), width=3)
             draw.text((lg_x + 25, 857), "目标本人", font=f_reg12, fill=(244, 114, 182, 255))

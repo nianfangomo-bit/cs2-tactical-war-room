@@ -3232,6 +3232,7 @@
             target_query: scoutCurrentDossier.target.steamid || scoutCurrentDossier.target.name,
             side: scoutSide,
             econ_focus: scoutFocus,
+            route_style: $('scoutRouteStyle')?.value || 'clean',
             dossier: scoutCurrentDossier,
           }),
         });
@@ -3545,6 +3546,9 @@
         generateScoutCard();
       });
     });
+    if ($('scoutRouteStyle')) {
+      $('scoutRouteStyle').addEventListener('change', generateScoutCard);
+    }
     $('btnGenScoutCard').addEventListener('click', generateScoutCard);
     $('btnOpenScoutCardFile').addEventListener('click', async () => {
       if (!scoutLastCardPath) return;
@@ -3567,6 +3571,7 @@
             map_name: scoutCurrentDossier.map_name,
             target_query: scoutCurrentDossier.target.steamid || scoutCurrentDossier.target.name,
             econ_focus: scoutFocus,
+            route_style: $('scoutRouteStyle')?.value || 'clean',
             dossier: scoutCurrentDossier,
           }),
         });

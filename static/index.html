@@ -819,6 +819,11 @@
                     <button class="seg-btn" data-focus="force">强起局</button>
                     <button class="seg-btn" data-focus="all">全局</button>
                   </div>
+                  <select id="scoutRouteStyle" class="select-sm" title="雷达路线清爽度">
+                    <option value="clean" selected>主干流向 (清爽)</option>
+                    <option value="minimal">极简 (仅大方向)</option>
+                    <option value="raw">全量细线</option>
+                  </select>
                   <button class="btn btn-sm btn-primary" id="btnGenScoutCard">刷新简报图</button>
                   <button class="btn btn-sm btn-accent hidden" id="btnOpenScoutCardFile">定位当前图</button>
                   <button class="btn btn-sm btn-glass" id="btnExportDualCards" title="一键同时导出进攻端 T 与防守端 CT 两张赛前简报图发队友">导出 T+CT 双面简报</button>
@@ -966,7 +971,7 @@
     </div>
   </div>
 
-  <script src="/radar.js?v=18"></script>
-  <script src="/app.js?v=18"></script>
+  <script src="/radar.js?v=19"></script>
+  <script src="/app.js?v=19"></script>
 </body>
 </html>
