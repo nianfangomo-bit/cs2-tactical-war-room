@@ -35,7 +35,13 @@ CFG_MGR = CS2ConfigManager(BASE_DIR, BRIDGE)
 CAM_PLANNER = ThirdPersonCameraPlanner(STATIC_DIR)
 REVIEW_MGR = ReviewQueueManager(DATA_DIR)
 DOJO = DojoPracticeManager(DATA_DIR, BRIDGE, cfg_manager=CFG_MGR)
-IMPORTER = PlatformImportManager(BASE_DIR, DATA_DIR, CACHE_DIR, UPLOAD_DIR)
+IMPORTER = PlatformImportManager(
+    BASE_DIR,
+    DATA_DIR,
+    CACHE_DIR,
+    UPLOAD_DIR,
+    on_demo_ingested=lambda info: BRIDGE._broadcast("demo_ingested", info),
+)
 SCOUT = OpponentScoutingEngine(CACHE_DIR, STATIC_DIR, EXPORTS_DIR)
 RECORDER = FFmpegBatchRecorder(
     BRIDGE,
@@ -285,6 +291,10 @@ class ScoutHandler(BaseHTTPRequestHandler):
 
         if path == "/api/platforms/import-status":
             self._send_json(IMPORTER.get_job_status())
+            return
+
+        if path == "/api/platforms/watch":
+            self._send_json(IMPORTER.get_watch_status())
             return
 
         if path == "/api/scouting/players":
@@ -829,6 +839,27 @@ class ScoutHandler(BaseHTTPRequestHandler):
                 self._send_json({"ok": False, "error": str(e)}, status=400)
             return
 
+        if path == "/api/platforms/watch":
+            try:
+                body = self._read_json_body()
+                st = IMPORTER.set_auto_watch(bool(body.get("enabled", True)))
+                self._send_json({"ok": True, **st})
+            except Exception as e:
+                self._send_json({"ok": False, "error": str(e)}, status=400)
+            return
+
+        if path == "/api/platforms/sync-unparsed":
+            try:
+                body = self._read_json_body()
+                res = IMPORTER.sync_all_unparsed(
+                    map_filter=str(body.get("map_filter", "ALL")),
+                    max_count=int(body.get("max_count", 30)),
+                )
+                self._send_json(res, status=200 if res.get("ok") else 400)
+            except Exception as e:
+                self._send_json({"ok": False, "error": str(e)}, status=400)
+            return
+
         if path == "/api/scouting/analyze":
             try:
                 body = self._read_json_body()
@@ -855,6 +886,32 @@ class ScoutHandler(BaseHTTPRequestHandler):
                 png_path = SCOUT.render_briefing_card_png(dossier, side=side)
                 url = f"/api/scouting/image?path={urllib.parse.quote(str(png_path))}&t={int(time.time())}"
                 self._send_json({"ok": True, "path": str(png_path), "url": url})
+            except Exception as e:
+                self._send_json({"ok": False, "error": str(e)}, status=400)
+            return
+
+        if path == "/api/scouting/card-pack":
+            try:
+                body = self._read_json_body()
+                map_name = str(body.get("map_name", "de_mirage"))
+                target_query = str(body.get("target_query", "")).strip()
+                demo_ids = body.get("demo_ids") or None
+                dossier = body.get("dossier") or SCOUT.build_dossier(map_name=map_name, target_query=target_query, demo_ids=demo_ids)
+                if not dossier.get("ok"):
+                    self._send_json(dossier, status=400)
+                    return
+                t_path = SCOUT.render_briefing_card_png(dossier, side="T")
+                ct_path = SCOUT.render_briefing_card_png(dossier, side="CT")
+                ts = int(time.time())
+                self._send_json({
+                    "ok": True,
+                    "paths": [str(t_path), str(ct_path)],
+                    "dir": str(Path(t_path).parent),
+                    "urls": {
+                        "T": f"/api/scouting/image?path={urllib.parse.quote(str(t_path))}&t={ts}",
+                        "CT": f"/api/scouting/image?path={urllib.parse.quote(str(ct_path))}&t={ts}",
+                    },
+                })
             except Exception as e:
                 self._send_json({"ok": False, "error": str(e)}, status=400)
             return
@@ -958,6 +1015,7 @@ class ScoutHandler(BaseHTTPRequestHandler):
 
 def main():
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    IMPORTER.start_auto_watch()
     server = ThreadingHTTPServer(("127.0.0.1", HTTP_PORT), ScoutHandler)
     print(f"======================================================")
     print(f" CS2 手枪局战术与路线复盘工作台已启动")

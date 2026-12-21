@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>CS2 TACTICAL WAR ROOM · 手枪局与路线复盘台</title>
-  <link rel="stylesheet" href="/styles.css?v=15" />
+  <link rel="stylesheet" href="/styles.css?v=16" />
 </head>
 <body>
   <!-- Top Broadcast Command Bar -->
@@ -814,7 +814,8 @@
                     <button class="seg-btn" data-side="CT">防守端 CT</button>
                   </div>
                   <button class="btn btn-sm btn-primary" id="btnGenScoutCard">刷新简报图</button>
-                  <button class="btn btn-sm btn-accent hidden" id="btnOpenScoutCardFile">定位简报图发队友</button>
+                  <button class="btn btn-sm btn-accent hidden" id="btnOpenScoutCardFile">定位当前图</button>
+                  <button class="btn btn-sm btn-glass" id="btnExportDualCards" title="一键同时导出进攻端 T 与防守端 CT 两张赛前简报图发队友">导出 T+CT 双面简报</button>
                 </div>
               </div>
             </div>
@@ -853,6 +854,20 @@
 
       <!-- Tab 2: Multi-Platform Demo Importer (PWA / FACEIT / 5E / Local / URL) -->
       <div class="modal-body hidden" id="scoutTabImport" style="flex:1;min-height:0;overflow-y:auto;">
+        <!-- Live Zero-Config Auto-Watch Bar for Perfect World / 5E / Valve Caches -->
+        <div class="status-card" style="padding:9px 12px;background:#f0fdf4;border-color:#bbf7d0;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+            <div style="display:flex;align-items:center;gap:8px;min-width:0;flex:1;">
+              <span class="occ-pill ok" id="autoWatchBadge">自动监听中</span>
+              <span class="sc-sub" id="autoWatchDesc" style="color:#166534;">实时监控完美 C:\csgodemocache / 5E / 官匹目录，客户端点下载后自动解析入库</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+              <button class="btn btn-xs btn-primary" id="btnSyncUnparsedLocal">一键补录本机未解析</button>
+              <button class="btn btn-xs btn-glass" id="btnToggleAutoWatch">暂停监听</button>
+            </div>
+          </div>
+        </div>
+
         <div class="status-card">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
             <div class="segmented" id="platSourceGroup">
@@ -912,8 +927,8 @@
                 <input type="text" id="inputCustomDemoDirs" class="input" placeholder="多个目录用分号隔开（自动扫描 C:\csgodemocache 等）" />
               </div>
             </div>
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-              <span class="sc-sub" id="platAuthHint">仅保存在本机 data/platform_auth.json，已加入 .gitignore 绝不上传。</span>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+              <span class="sc-sub" id="platAuthHint">仅存本机 data/platform_auth.json（已忽略不上传）。完美登录页：<a href="https://partner.wmpvp.com/#/login" target="_blank" rel="noopener">partner.wmpvp.com</a>（F12 复制 access_token / steam_cn_token）；FACEIT：<a href="https://developers.faceit.com/" target="_blank" rel="noopener">developers.faceit.com</a></span>
               <button class="btn btn-xs btn-primary" id="btnSavePlatAuth">保存配置</button>
             </div>
           </div>
@@ -938,7 +953,7 @@
     </div>
   </div>
 
-  <script src="/radar.js?v=15"></script>
-  <script src="/app.js?v=15"></script>
+  <script src="/radar.js?v=16"></script>
+  <script src="/app.js?v=16"></script>
 </body>
 </html>

@@ -136,6 +136,10 @@
           if (canFollowCs2()) {
             handleIncomingGsi(msg.data);
           }
+        } else if (msg.type === 'demo_ingested') {
+          if (typeof window.__onDemoAutoIngested === 'function') {
+            window.__onDemoAutoIngested(msg.data);
+          }
         }
       } catch (e) {}
     };
@@ -3475,18 +3479,129 @@
         body: JSON.stringify({ path: scoutLastCardPath }),
       });
     });
+    $('btnExportDualCards').addEventListener('click', async () => {
+      if (!scoutCurrentDossier) return;
+      const btn = $('btnExportDualCards');
+      btn.disabled = true;
+      btn.textContent = '生成双面简报中...';
+      try {
+        const res = await fetch('/api/scouting/card-pack', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            map_name: scoutCurrentDossier.map_name,
+            target_query: scoutCurrentDossier.target.steamid || scoutCurrentDossier.target.name,
+            dossier: scoutCurrentDossier,
+          }),
+        });
+        const data = await res.json();
+        if (data.ok && data.paths && data.paths.length) {
+          scoutLastCardPath = data.paths[0];
+          if (data.urls && data.urls[scoutSide]) {
+            $('scoutCardImg').src = data.urls[scoutSide];
+            $('scoutCardPreviewWrap').classList.remove('hidden');
+            $('btnOpenScoutCardFile').classList.remove('hidden');
+          }
+          await fetch('/api/tactics/open-dir', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ path: data.paths[0] }),
+          });
+        }
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '导出 T+CT 双面简报';
+      }
+    });
 
     // Multi-Platform Importer Tab Logic
+    let autoWatchEnabled = true;
+
+    const refreshAutoWatchStatus = async () => {
+      try {
+        const res = await fetch('/api/platforms/watch');
+        const st = await res.json();
+        autoWatchEnabled = !!st.enabled;
+        const badge = $('autoWatchBadge');
+        badge.textContent = st.running ? '自动监听中' : '监听已暂停';
+        badge.className = 'occ-pill ' + (st.running ? 'ok' : '');
+        $('btnToggleAutoWatch').textContent = st.enabled ? '暂停监听' : '开启自动监听';
+        const dirsCnt = (st.watched_dirs || []).length;
+        const recent = (st.recent || [])[0];
+        let desc = `正在监控 ${dirsCnt} 个本机平台目录（完美/5E/官匹），客户端点下载后自动解析入库`;
+        if (st.parsing_file) desc = `自动监听捕获新 Demo，正在后台解析：${st.parsing_file}`;
+        else if (recent) desc = `最近自动入库：${recent.filename}（${recent.map_name} · ${recent.total_rounds}回合 @ ${recent.ingested_at || ''}）`;
+        $('autoWatchDesc').textContent = desc;
+        const ucnt = Number(st.unparsed_count || 0);
+        $('btnSyncUnparsedLocal').textContent = ucnt > 0 ? `一键补录本机未解析 (${ucnt})` : '本机 Demo 已全入库';
+        $('btnSyncUnparsedLocal').disabled = ucnt <= 0;
+      } catch (e) {}
+    };
+
+    $('btnToggleAutoWatch').addEventListener('click', async () => {
+      await fetch('/api/platforms/watch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: !autoWatchEnabled }),
+      });
+      refreshAutoWatchStatus();
+    });
+
+    $('btnSyncUnparsedLocal').addEventListener('click', async () => {
+      $('btnSyncUnparsedLocal').disabled = true;
+      $('platImportProgress').textContent = '正在扫描并排队解析全部本机未入库 Demo...';
+      $('platImportProgress').classList.remove('err');
+      try {
+        const res = await fetch('/api/platforms/sync-unparsed', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ map_filter: 'ALL', max_count: 30 }),
+        });
+        const data = await res.json();
+        if (data.already_synced) {
+          $('platImportProgress').textContent = data.message || '全部已入库';
+          refreshAutoWatchStatus();
+          return;
+        }
+        if (!data.ok) {
+          $('platImportProgress').textContent = data.error || '补录失败';
+          $('platImportProgress').classList.add('err');
+          refreshAutoWatchStatus();
+          return;
+        }
+        if (platPollTimer) clearInterval(platPollTimer);
+        platPollTimer = setInterval(pollPlatImport, 900);
+        pollPlatImport();
+      } catch (e) {
+        $('platImportProgress').textContent = `补录异常: ${e}`;
+        refreshAutoWatchStatus();
+      }
+    });
+
+    window.__onDemoAutoIngested = (info) => {
+      if (!info) return;
+      refreshAutoWatchStatus();
+      if (!$('scoutModal').classList.contains('hidden')) {
+        refreshScoutPool();
+      }
+      if ($('platImportProgress')) {
+        $('platImportProgress').textContent = `自动入库完成：${info.filename || ''}（${info.map_name || ''} · ${info.total_rounds || 0} 回合）`;
+        $('platImportProgress').classList.remove('err');
+        $('btnGoScoutAfterImport').classList.remove('hidden');
+      }
+    };
+
     const loadPlatConfig = async () => {
       try {
+        refreshAutoWatchStatus();
         const res = await fetch('/api/platforms/config');
         const cfg = await res.json();
         $('inputPwaSteamId').value = cfg.pwa_steamid || '';
         $('inputCustomDemoDirs').value = (cfg.custom_dirs || []).join('; ');
-        $('platAuthHint').textContent =
+        $('platAuthHint').innerHTML =
           `完美Token: ${cfg.has_pwa_token ? '已保存(' + cfg.pwa_token_masked + ')' : '未配置'} | ` +
           `FACEIT Key: ${cfg.has_faceit_key ? '已保存(' + cfg.faceit_key_masked + ')' : '未配置'} | ` +
-          `本机完美目录: ${cfg.pwa_cache_dir}`;
+          `FACEIT官方Key: <a href="https://developers.faceit.com/" target="_blank" rel="noopener">developers.faceit.com</a>`;
       } catch (e) {}
     };
 
@@ -3609,6 +3724,7 @@
         if (!st.running && platPollTimer) {
           clearInterval(platPollTimer);
           platPollTimer = null;
+          refreshAutoWatchStatus();
           if ((st.imported_demo_ids || []).length > 0) {
             $('btnGoScoutAfterImport').classList.remove('hidden');
           }

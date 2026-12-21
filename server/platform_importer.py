@@ -209,11 +209,13 @@ class PlatformImportManager:
         data_dir: Optional[Path] = None,
         cache_dir: Optional[Path] = None,
         upload_dir: Optional[Path] = None,
+        on_demo_ingested=None,
     ):
         self.base_dir = Path(base_dir) if base_dir else Path(__file__).resolve().parent.parent
         self.data_dir = Path(data_dir) if data_dir else (self.base_dir / "data")
         self.cache_dir = Path(cache_dir) if cache_dir else (self.base_dir / "cache")
         self.upload_dir = Path(upload_dir) if upload_dir else (self.base_dir / "uploads")
+        self._on_demo_ingested = on_demo_ingested
 
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
@@ -240,6 +242,16 @@ class PlatformImportManager:
             "done": False,
         }
 
+        # Real-time local cache auto-watcher (Perfect World / 5E / Valve replays)
+        self._watch_lock = threading.Lock()
+        self._watch_thread: Optional[threading.Thread] = None
+        self._watch_stop = threading.Event()
+        self._watch_baseline_paths: set = set()
+        self._watch_pending: Dict[str, Tuple[int, int, int]] = {}  # path -> (size, mtime_ns, stable_hits)
+        self._watch_recent: List[Dict[str, Any]] = []
+        self._watch_last_error: str = ""
+        self._watch_parsing_file: str = ""
+
     # ------------------------------------------------------------------
     # 1. Persistent Auth & Settings
     # ------------------------------------------------------------------
@@ -252,6 +264,7 @@ class PlatformImportManager:
             "custom_dirs": [],
             "pwa_cache_dir": "",
             "fivee_cache_dir": "",
+            "auto_watch": True,
         }
 
     def _load_config(self) -> Dict[str, Any]:
@@ -300,6 +313,7 @@ class PlatformImportManager:
             "custom_dirs": custom_dirs,
             "pwa_cache_dir": pwa_cache_dir,
             "fivee_cache_dir": fivee_cache_dir,
+            "auto_watch": bool(cfg.get("auto_watch", True)),
         }
         if not masked:
             result["pwa_token"] = pwa_token
@@ -333,6 +347,9 @@ class PlatformImportManager:
 
             if "fivee_cache_dir" in payload and payload["fivee_cache_dir"] is not None:
                 updated["fivee_cache_dir"] = str(payload["fivee_cache_dir"]).strip()
+
+            if "auto_watch" in payload and payload["auto_watch"] is not None:
+                updated["auto_watch"] = bool(payload["auto_watch"])
 
             if "custom_dirs" in payload and payload["custom_dirs"] is not None:
                 raw_dirs = payload["custom_dirs"]
@@ -742,7 +759,19 @@ class PlatformImportManager:
         """Query Perfect World Arena match history using the user's accessToken."""
         limit = max(1, min(30, int(limit or 10)))
         cfg = self.get_config(masked=False)
-        token = cfg.get("pwa_token", "")
+        raw_token = str(cfg.get("pwa_token", "") or "").strip()
+        if raw_token.lower().startswith("bearer "):
+            raw_token = raw_token[7:].strip()
+        # Allow pasting either a bare token or a Cookie string containing access_token / steam_cn_token
+        token = raw_token
+        cookie_hdr = ""
+        if "=" in raw_token and (";" in raw_token or "token" in raw_token.lower()):
+            cookie_hdr = raw_token
+            m_tk = re.search(r"(?:access_token|steam_cn_token|token)\s*=\s*([^;\s]+)", raw_token, re.IGNORECASE)
+            if m_tk:
+                token = m_tk.group(1).strip()
+        elif token:
+            cookie_hdr = f"access_token={token}; steam_cn_token={token}; token={token}"
         my_sid = cfg.get("pwa_steamid", "")
 
         target_sid, resolved_via = self._resolve_target_steamid(query)
@@ -776,10 +805,13 @@ class PlatformImportManager:
 
         headers = {
             "accessToken": token,
-            "appversion": "3.0.4.1220",
-            "platform": "pwa_pc",
+            "token": token,
+            "appversion": "3.5.4.172",
+            "platform": "android",
             "User-Agent": DEFAULT_USER_AGENT,
         }
+        if cookie_hdr:
+            headers["Cookie"] = cookie_hdr
         req_body = {
             "toSteamId": target_sid,
             "mySteamId": my_sid or target_sid,
@@ -1271,6 +1303,12 @@ class PlatformImportManager:
                             self._job_state["imported_demo_ids"].append(did)
                         self._job_state["imported_demos"].append(summary)
 
+                    if callable(self._on_demo_ingested):
+                        try:
+                            self._on_demo_ingested(summary)
+                        except Exception:
+                            pass
+
                 except Exception as exc:
                     with self._job_lock:
                         self._job_state["errors"].append(f"{Path(str(label)).name}: {exc}")
@@ -1299,3 +1337,191 @@ class PlatformImportManager:
         worker = threading.Thread(target=self._run_import_worker, args=(list(items),), daemon=True)
         worker.start()
         return {"ok": True, "status": self.get_job_status()}
+
+    # ------------------------------------------------------------------
+    # 7. Real-Time Auto-Watch for Perfect World / 5E / Valve Caches
+    # ------------------------------------------------------------------
+
+    def _get_watched_dirs(self) -> List[Tuple[str, Path]]:
+        """Return existing local platform cache directories eligible for real-time watching."""
+        imported_root = str((self.upload_dir / "imported").resolve()).lower()
+        out: List[Tuple[str, Path]] = []
+        for tag, path_obj in self._build_scan_dirs():
+            if not path_obj.exists() or not path_obj.is_dir():
+                continue
+            try:
+                norm = str(path_obj.resolve()).lower()
+            except Exception:
+                norm = str(path_obj).lower()
+            if norm.startswith(imported_root):
+                continue
+            out.append((tag, path_obj))
+        return out
+
+    def _collect_cached_keys(self) -> Tuple[set, set]:
+        """Return sets of cached normalized stems and filepaths."""
+        stems = set()
+        paths = set()
+        for meta in self._read_cache_metadata():
+            fn = meta.get("filename") or ""
+            fp = meta.get("filepath") or ""
+            if fn:
+                stems.add(_demo_stem(fn))
+            if fp:
+                paths.add(str(fp).lower())
+        return stems, paths
+
+    def _snapshot_existing_unparsed(self) -> set:
+        """Record pre-existing demo files so startup only auto-parses newly arriving downloads."""
+        existing = set()
+        imported_root = str((self.upload_dir / "imported").resolve()).lower()
+        for _, root_dir in self._get_watched_dirs():
+            for fp in self._iter_demo_files(root_dir, max_depth=2):
+                try:
+                    norm = str(fp.resolve()).lower()
+                except Exception:
+                    norm = str(fp).lower()
+                if norm.startswith(imported_root):
+                    continue
+                existing.add(norm)
+        return existing
+
+    def start_auto_watch(self) -> Dict[str, Any]:
+        """Start the lightweight background watcher if enabled in config."""
+        with self._watch_lock:
+            if self._watch_thread and self._watch_thread.is_alive():
+                return self.get_watch_status()
+            if not self.get_config(masked=True).get("auto_watch", True):
+                return self.get_watch_status()
+            self._watch_stop.clear()
+            self._watch_baseline_paths = self._snapshot_existing_unparsed()
+            self._watch_pending.clear()
+            self._watch_thread = threading.Thread(
+                target=self._auto_watch_loop, name="DemoAutoWatcher", daemon=True
+            )
+            self._watch_thread.start()
+        return self.get_watch_status()
+
+    def stop_auto_watch(self) -> None:
+        self._watch_stop.set()
+
+    def set_auto_watch(self, enabled: bool) -> Dict[str, Any]:
+        """Enable or disable real-time local demo cache watching and persist setting."""
+        self.save_config({"auto_watch": bool(enabled)})
+        if enabled:
+            return self.start_auto_watch()
+        self.stop_auto_watch()
+        return self.get_watch_status()
+
+    def get_watch_status(self) -> Dict[str, Any]:
+        """Return live status of the real-time demo cache watcher and unparsed local count."""
+        watched = self._get_watched_dirs()
+        all_items = self.scan_all_sources(map_filter="ALL", query="")
+        unparsed = [x for x in all_items if not x.get("demo_id") and x.get("filepath")]
+        with self._watch_lock:
+            running = bool(self._watch_thread and self._watch_thread.is_alive() and not self._watch_stop.is_set())
+            recent = list(self._watch_recent[-10:])
+            parsing = self._watch_parsing_file
+            last_err = self._watch_last_error
+        return {
+            "enabled": bool(self.get_config(masked=True).get("auto_watch", True)),
+            "running": running,
+            "watched_dirs": [{"source": tag, "path": str(p)} for tag, p in watched],
+            "unparsed_count": len(unparsed),
+            "parsing_file": parsing,
+            "recent": list(reversed(recent)),
+            "last_error": last_err,
+        }
+
+    def sync_all_unparsed(self, map_filter: str = "ALL", max_count: int = 30) -> Dict[str, Any]:
+        """Batch-parse all currently unparsed local demos discovered across platform caches."""
+        all_items = self.scan_all_sources(map_filter=map_filter, query="")
+        unparsed = [
+            {"type": "local_path", "path": x["filepath"], "filename": x.get("filename", "")}
+            for x in all_items
+            if not x.get("demo_id") and x.get("filepath")
+        ][: max(1, min(60, int(max_count or 30)))]
+        if not unparsed:
+            return {"ok": True, "already_synced": True, "count": 0, "message": "本机平台目录中的所有 Demo 均已入库"}
+        res = self.start_import_job(unparsed)
+        res["count"] = len(unparsed)
+        return res
+
+    def _auto_watch_loop(self):
+        """Poll local platform cache dirs every 3s; auto-parse newly downloaded files once stable."""
+        imported_root = str((self.upload_dir / "imported").resolve()).lower()
+        while not self._watch_stop.wait(3.0):
+            try:
+                if not self.get_config(masked=True).get("auto_watch", True):
+                    break
+                # Avoid racing with an active manual batch import job
+                with self._job_lock:
+                    if self._job_state.get("running"):
+                        continue
+
+                cached_stems, cached_paths = self._collect_cached_keys()
+                ready_candidates: List[Tuple[str, Path]] = []
+
+                for tag, root_dir in self._get_watched_dirs():
+                    for fp in self._iter_demo_files(root_dir, max_depth=2):
+                        try:
+                            norm = str(fp.resolve()).lower()
+                            st = fp.stat()
+                        except OSError:
+                            continue
+                        if norm.startswith(imported_root):
+                            continue
+                        if norm in self._watch_baseline_paths or norm in cached_paths:
+                            self._watch_pending.pop(norm, None)
+                            continue
+                        if _demo_stem(fp.name) in cached_stems:
+                            self._watch_baseline_paths.add(norm)
+                            self._watch_pending.pop(norm, None)
+                            continue
+                        # Wait for file size > 64KB and stable across 2 consecutive polls
+                        if st.st_size < 64 * 1024:
+                            continue
+                        prev = self._watch_pending.get(norm)
+                        if prev and prev[0] == st.st_size and prev[1] == st.st_mtime_ns:
+                            hits = prev[2] + 1
+                            if hits >= 2:
+                                ready_candidates.append((tag, fp))
+                                self._watch_pending.pop(norm, None)
+                            else:
+                                self._watch_pending[norm] = (st.st_size, st.st_mtime_ns, hits)
+                        else:
+                            self._watch_pending[norm] = (st.st_size, st.st_mtime_ns, 1)
+
+                for tag, fp in ready_candidates:
+                    if self._watch_stop.is_set():
+                        break
+                    norm = str(fp.resolve()).lower()
+                    with self._watch_lock:
+                        self._watch_parsing_file = fp.name
+                        self._watch_last_error = ""
+                    try:
+                        work_dir = self.upload_dir / "imported" / f"watch_{int(time.time())}"
+                        dem_path = self._decompress_if_needed(fp, work_dir)
+                        parsed = parse_demo_file(str(dem_path), str(self.cache_dir))
+                        summary = _summarize_parsed_demo(parsed)
+                        summary["source"] = tag
+                        summary["ingested_at"] = time.strftime("%H:%M:%S")
+                        with self._watch_lock:
+                            self._watch_baseline_paths.add(norm)
+                            self._watch_recent.append(summary)
+                            self._watch_recent = self._watch_recent[-20:]
+                        if callable(self._on_demo_ingested):
+                            try:
+                                self._on_demo_ingested(summary)
+                            except Exception:
+                                pass
+                    except Exception as exc:
+                        with self._watch_lock:
+                            self._watch_baseline_paths.add(norm)
+                            self._watch_last_error = f"{fp.name}: {exc}"
+                    finally:
+                        with self._watch_lock:
+                            self._watch_parsing_file = ""
+            except Exception as exc:
+                with self._watch_lock:
+                    self._watch_last_error = str(exc)
