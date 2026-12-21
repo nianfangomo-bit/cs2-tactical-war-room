@@ -1469,6 +1469,24 @@ textarea.cfg-textarea {
   margin-top: 4px;
 }
 
+.scout-timing-grid-4 {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.habit-tag {
+  display: inline-block;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: #ede9fe;
+  color: #5b21b6;
+  white-space: nowrap;
+}
+
 .scout-timing-box {
   background: #fff;
   border: 1px solid var(--border);

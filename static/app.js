@@ -3326,18 +3326,18 @@
         predBox.appendChild(row);
       }
 
-      // Render Gun-Round Timing Breakdown card
+      // Render Gun-Round First-Kill Timing Distribution card (<15s / 15-25s / 25-40s / >40s)
       const gtBox = $('scoutGunTimingBody');
       const gt = d.details?.gun_timing?.[scoutSide];
-      if (gtBox && gt && gt.n > 0) {
+      if (gtBox && gt && (gt.fk_n || 0) > 0) {
         $('scoutGunTimingCard').classList.remove('hidden');
         let gtHtml = (gt.summary_lines || []).map((line) => `<div class="scout-playbook-item">${line}</div>`).join('');
-        if (scoutSide === 'T' && Array.isArray(gt.phases) && gt.phases.length) {
-          gtHtml += `<div class="scout-timing-grid">${gt.phases.map((ph) => `
+        if (Array.isArray(gt.fk_buckets) && gt.fk_buckets.length) {
+          gtHtml += `<div class="scout-timing-grid-4">${gt.fk_buckets.map((bk) => `
             <div class="scout-timing-box">
-              <span class="tel-label">${ph.label}</span>
-              <span class="tel-val">${ph.pct}% <span class="hint">(${ph.count}局 · 偏${ph.top_site})</span></span>
-              <span class="sc-sub">A:${ph.site_counts?.['A区'] || 0} / 中:${ph.site_counts?.['中路'] || 0} / B:${ph.site_counts?.['B区'] || 0} · 胜率 ${Math.round(ph.win_rate_pct)}%</span>
+              <span class="tel-label">${bk.label}</span>
+              <span class="tel-val">${bk.pct}% <span class="hint">(${bk.count}/${gt.fk_n})</span></span>
+              <span class="sc-sub">拿首杀 ${bk.got_fk_pct}% · 胜率 ${Math.round(bk.win_rate_pct)}%</span>
             </div>
           `).join('')}</div>`;
         }
@@ -3346,33 +3346,38 @@
         $('scoutGunTimingCard').classList.add('hidden');
       }
 
-      // Render R1-R4 snowball playbook
+      // Render objective statistical facts summary
       const pbBox = $('scoutPlaybookList');
       const pbList = (d.details?.snowball_by_side?.[scoutSide]) || d.details?.snowball_playbook || [];
       pbBox.innerHTML = pbList.length
         ? pbList.map((txt, i) => `<div class="scout-playbook-item"><strong>#${i + 1}</strong> ${txt}</div>`).join('')
-        : '<div class="empty-tip">暂无针对建议</div>';
+        : '<div class="empty-tip">暂无足够统计样本</div>';
 
-      // Render recurring stack teammates (clickable to pivot!)
+      // Render position-agnostic mathematical habit profiles (clickable to pivot!)
       const stBox = $('scoutStackList');
-      const mates = d.stack_teammates || [];
-      if (!mates.length) {
-        stBox.innerHTML = '<div class="empty-tip">单排样本，未检测到常驻车队队友</div>';
+      const habits = d.player_habits || [];
+      if (!habits.length) {
+        stBox.innerHTML = '<div class="empty-tip">暂无车队行为习惯数据</div>';
       } else {
         stBox.innerHTML = '';
-        for (const m of mates) {
+        const cKey = scoutSide === 'CT' ? 'ct_consistency_pct' : 't_consistency_pct';
+        for (const h of habits) {
+          const cons = (typeof h[cKey] === 'number' ? h[cKey] : h.consistency_pct) || 0;
+          const consCls = cons >= 50 ? 'ok' : (cons >= 30 ? 'warn' : '');
+          const tagsHtml = (h.tags || []).map((tg) => `<span class="habit-tag">${tg}</span>`).join('');
           const item = document.createElement('div');
-          item.className = 'review-item';
+          item.className = 'review-item' + (h.is_target ? ' active' : '');
           item.innerHTML = `
             <div class="util-top">
-              <strong>${m.name}</strong>
-              <span class="occ-pill ${m.is_stack ? 'ok' : ''}">${m.shared_matches}场 · 同步${Math.round(m.duo_sync_pct)}%</span>
+              <strong>${h.name}${h.is_target ? ' (当前)' : ''}</strong>
+              <span class="occ-pill ${consCls}">规律度 ${cons}%</span>
             </div>
-            <div class="util-bottom">
-              <span class="kill-meta">T常走:${m.t_pref_zone} | CT常守:${m.ct_pref_zone} | 前压${Math.round(m.ct_push_pct)}%</span>
+            <div class="util-bottom" style="flex-wrap:wrap;gap:4px;">
+              <div style="display:flex;gap:4px;flex-wrap:wrap;">${tagsHtml}</div>
+              <span class="kill-meta">${h.matches}场 · 首接触${Math.round(h.first_contact_pct)}% · 道具${h.utils_per_round}/局 · ${scoutSide === 'T' ? `单走${Math.round(h.solo_pct)}%` : `前压${Math.round(h.ct_push_pct)}%`}</span>
             </div>
           `;
-          item.addEventListener('click', () => analyzeScoutTarget(d.map_name, m.steamid || m.name));
+          item.addEventListener('click', () => analyzeScoutTarget(d.map_name, h.steamid || h.name));
           stBox.appendChild(item);
         }
       }

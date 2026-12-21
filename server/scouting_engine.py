@@ -957,17 +957,21 @@ class OpponentScoutingEngine:
         ct_balanced = False
         if side == "T":
             mid_tag = f"，含{via_mid_count}局中夹" if (via_mid_count > 0 and top_zone != "中路") else ""
-            headline = f"主攻 {top_zone} ({top_pct}%{mid_tag}) · 本人常走 {top_subzone}{sample_note}"
+            headline = (
+                f"A:{macro_counts['A区']} / 中:{macro_counts['中路']} / B:{macro_counts['B区']}"
+                f"（偏{top_zone} {top_pct}%{mid_tag} · 胜率{round(100.0 * wins / n):.0f}%）{sample_note}"
+            )
         else:
             pa, pm, pb = macro_probs["A区"], macro_probs["中路"], macro_probs["B区"]
+            wr_s = f"胜率{round(100.0 * wins / n):.0f}%"
             if abs(pa - pb) <= 6 and pm <= 30:
                 ct_balanced = True
-                headline = f"均衡默认 ({avg_shape}) · 本人常守 {top_subzone}{sample_note}"
+                headline = f"均值布防 {avg_shape}（均衡默认 · {wr_s}）{sample_note}"
             elif pm >= 32 and pm >= max(pa, pb) - 4:
-                headline = f"偏重抢中 ({avg_shape}) · 本人常守 {top_subzone}{sample_note}"
+                headline = f"均值布防 {avg_shape}（偏重抢中 · {wr_s}）{sample_note}"
             else:
                 heavy = "B区" if pb > pa else "A区"
-                headline = f"偏重 {heavy} 布防 ({avg_shape}) · 本人常守 {top_subzone}{sample_note}"
+                headline = f"均值布防 {avg_shape}（偏重 {heavy} · {wr_s}）{sample_note}"
 
         pistol_details: List[Dict[str, Any]] = []
         if econ == "pistol":
@@ -1026,9 +1030,10 @@ class OpponentScoutingEngine:
         if resolved_map not in MAP_ZONES:
             self._ensure_fallback_bounds(resolved_map, [m["data"] for m in selected_matches])
 
-        # Track per-round records, stack teammates, CT pushes, opening pace, and opening utilities
+        # Track per-round records, stack teammates, math habit profiles, CT pushes, opening pace, and opening utilities
         round_records: List[Dict[str, Any]] = []
         mate_stats: Dict[str, Dict[str, Any]] = {}
+        player_behavior: Dict[str, Dict[str, Any]] = {}
         ct_push_events: List[Dict[str, Any]] = []
         ct_push_by_econ: Dict[str, List[int]] = defaultdict(lambda: [0, 0])  # [target_push, total]
         ct_team_push_by_econ: Dict[str, List[int]] = defaultdict(lambda: [0, 0])
@@ -1076,10 +1081,17 @@ class OpponentScoutingEngine:
                 mate_entries = [p for p in team_players if str(p.get("steamid")) != target_sid]
                 op_paths = r.get("opening_paths") or {}
 
-                # --- Opening pace & contact timing (computed first so CT/T windows stay accurate!) ---
+                # --- Opening pace & exact first-kill contact event (computed first!) ---
                 kills_list = r.get("kills") or []
-                valid_kills = [float(k["sec"]) for k in kills_list if k.get("sec") is not None and 0.0 <= float(k["sec"]) <= 65.0]
-                fk_sec = min(valid_kills) if valid_kills else None
+                valid_kill_objs = [
+                    k for k in kills_list
+                    if k.get("sec") is not None and 0.0 <= float(k["sec"]) <= 85.0
+                ]
+                fk_obj = min(valid_kill_objs, key=lambda k: float(k["sec"])) if valid_kill_objs else None
+                fk_sec = round(float(fk_obj["sec"]), 1) if fk_obj is not None else None
+                fk_attacker_sid = str(fk_obj.get("attacker_steamid") or "") if fk_obj else ""
+                fk_victim_sid = str(fk_obj.get("victim_steamid") or "") if fk_obj else ""
+                team_got_fk = (str(fk_obj.get("attacker_team") or "").upper() == side) if fk_obj else None
 
                 # --- Target primary zone (CT pre-contact 7..13s; T opening role 11..19s) ---
                 target_pts = op_paths.get(target_sid) or []
@@ -1340,11 +1352,13 @@ class OpponentScoutingEngine:
                 # --- Opening utilities (first 28s by target's team) ---
                 team_sids = {str(p.get("steamid")) for p in team_players}
                 first_util_sec: Optional[float] = None
+                round_util_by_sid: Counter = Counter()
                 for lu in r.get("lineups") or []:
                     lu_sec = float(lu.get("sec") or 999.0)
                     lu_sid = str(lu.get("steamid") or "")
                     if lu_sec > 28.0 or lu_sid not in team_sids:
                         continue
+                    round_util_by_sid[lu_sid] += 1
                     if first_util_sec is None or lu_sec < first_util_sec:
                         first_util_sec = round(lu_sec, 1)
                     raw_utils.append({
@@ -1366,6 +1380,86 @@ class OpponentScoutingEngine:
                         "det_y": float(lu.get("det_y")) if lu.get("det_y") is not None else None,
                         "det_z": float(lu.get("det_z")) if lu.get("det_z") is not None else None,
                     })
+
+                # --- Pure-math per-player behavioral fingerprint (position-agnostic, spawn-swap safe!) ---
+                pts_at_15_map: Dict[str, Tuple[float, float]] = {}
+                for tp in team_players:
+                    psid = str(tp.get("steamid") or "")
+                    p15 = _interp_pt(op_paths.get(psid) or [], 15.0)
+                    if p15 is not None:
+                        pts_at_15_map[psid] = (float(p15[0]), float(p15[1]))
+
+                for tp in team_players:
+                    psid = str(tp.get("steamid") or "")
+                    pname = str(tp.get("name") or psid)
+                    if not psid or psid == "0":
+                        continue
+                    pb = player_behavior.get(psid)
+                    if pb is None:
+                        pb = {
+                            "steamid": psid,
+                            "name": pname,
+                            "is_target": (psid == target_sid),
+                            "matches": set(),
+                            "rounds": 0,
+                            "t_rounds": 0,
+                            "ct_rounds": 0,
+                            "first_contact": 0,
+                            "first_kill": 0,
+                            "first_death": 0,
+                            "opening_utils": 0,
+                            "solo_eligible": 0,
+                            "solo_rounds": 0,
+                            "ct_pushes": 0,
+                            "t_zones": Counter(),
+                            "ct_zones": Counter(),
+                            "t_macros": Counter(),
+                            "ct_macros": Counter(),
+                        }
+                        player_behavior[psid] = pb
+                    pb["name"] = pname
+                    pb["matches"].add(demo_id)
+                    pb["rounds"] += 1
+                    pb["opening_utils"] += int(round_util_by_sid.get(psid, 0))
+                    if fk_attacker_sid == psid:
+                        pb["first_contact"] += 1
+                        pb["first_kill"] += 1
+                    elif fk_victim_sid == psid:
+                        pb["first_contact"] += 1
+                        pb["first_death"] += 1
+
+                    # T-side solo/lurk distance at t=15s (nearest alive teammate >= 750u; only T side to avoid falsely tagging CT anchors)
+                    if side == "T" and psid in pts_at_15_map and len(pts_at_15_map) >= 2:
+                        px15, py15 = pts_at_15_map[psid]
+                        min_d = min(
+                            math.hypot(px15 - ox, py15 - oy)
+                            for osid, (ox, oy) in pts_at_15_map.items()
+                            if osid != psid
+                        )
+                        pb["solo_eligible"] += 1
+                        if min_d >= 750.0:
+                            pb["solo_rounds"] += 1
+
+                    p_pts = op_paths.get(psid) or []
+                    if side == "T":
+                        pb["t_rounds"] += 1
+                        pz_h = self._classify_player_primary_zone(resolved_map, p_pts, 11.0, 19.0, side="T")
+                        if pz_h and not pz_h.get("is_spawn"):
+                            pb["t_zones"][pz_h["name"]] += 1
+                            pb["t_macros"][pz_h["macro"]] += 1
+                    else:
+                        pb["ct_rounds"] += 1
+                        pz_h = self._classify_player_primary_zone(resolved_map, p_pts, 7.0, ct_win_end, side="CT")
+                        if pz_h and not pz_h.get("is_spawn"):
+                            pb["ct_zones"][pz_h["name"]] += 1
+                            pb["ct_macros"][pz_h["macro"]] += 1
+                        for pt in p_pts:
+                            sec = float(pt[3])
+                            if 2.0 <= sec <= 14.0:
+                                wz = float(pt[2]) if len(pt) >= 3 else None
+                                if self.classify_zone(resolved_map, float(pt[0]), float(pt[1]), wz).get("ct_push"):
+                                    pb["ct_pushes"] += 1
+                                    break
 
                 # Downsample clean pre-rotation opening path for radar overlay (CT: 0..13s, T: 0..18s)
                 path_cutoff = 13.0 if side == "CT" else 18.0
@@ -1417,6 +1511,7 @@ class OpponentScoutingEngine:
                     "bomb_plant_norm": bomb_plant_norm,
                     "first_util_sec": first_util_sec,
                     "fk_sec": fk_sec,
+                    "team_got_fk": team_got_fk,
                     "norm_path": norm_path,
                     "team_paths": team_paths,
                 })
@@ -1606,7 +1701,13 @@ class OpponentScoutingEngine:
                 "det_z": round(rep["det_z"], 1) if rep["det_z"] is not None else None,
             })
 
-        # --- Actionable Early Snowball Playbook ("前 3~4 分针对方案") ---
+        # --- Pure-Math Player Habit Profiles (Position-Agnostic, Spawn-Swap Safe!) ---
+        player_habits = self._finalize_player_habits(player_behavior)
+
+        # --- Gun-Round First-Kill Timing Distribution (T & CT) ---
+        gun_timing = self._build_gun_timing(round_records, ct_push_events)
+
+        # --- Objective Statistical Summary (Zero Overfitted Templates!) ---
         snowball_playbook = self._generate_snowball_playbook(
             target_name=target_name,
             predictions=predictions,
@@ -1615,6 +1716,8 @@ class OpponentScoutingEngine:
             stack_teammates=stack_teammates,
             signature_utilities=signature_utilities,
             focus_side="ALL",
+            gun_timing=gun_timing,
+            player_habits=player_habits,
         )
         snowball_by_side = {
             "T": self._generate_snowball_playbook(
@@ -1625,6 +1728,8 @@ class OpponentScoutingEngine:
                 stack_teammates=stack_teammates,
                 signature_utilities=signature_utilities,
                 focus_side="T",
+                gun_timing=gun_timing,
+                player_habits=player_habits,
             ),
             "CT": self._generate_snowball_playbook(
                 target_name=target_name,
@@ -1634,11 +1739,10 @@ class OpponentScoutingEngine:
                 stack_teammates=stack_teammates,
                 signature_utilities=signature_utilities,
                 focus_side="CT",
+                gun_timing=gun_timing,
+                player_habits=player_habits,
             ),
         }
-
-        # --- Gun-Round Timing Breakdown (T execute phases & CT aggression timing) ---
-        gun_timing = self._build_gun_timing(round_records, ct_push_events)
 
         # --- Radar Overlay Data ---
         radar_overlay = self._build_radar_overlay(resolved_map, round_records)
@@ -1661,6 +1765,7 @@ class OpponentScoutingEngine:
             },
             "matches": match_summaries,
             "stack_teammates": stack_teammates[:6],
+            "player_habits": player_habits[:6],
             "predictions": predictions,
             "details": {
                 "opening_pace": opening_pace,
@@ -1674,127 +1779,186 @@ class OpponentScoutingEngine:
         }
         return dossier
 
+    def _entropy_consistency(self, counter: Counter, k_min: int = 3) -> int:
+        """
+        Compute normalized inverse Shannon entropy (0..100%) across observed opening lanes.
+        100% = always does the exact same pattern; 0% = uniformly random / spawn-filling.
+        """
+        tot = sum(counter.values())
+        if tot < 3:
+            return 0
+        probs = [c / float(tot) for c in counter.values() if c > 0]
+        if len(probs) <= 1:
+            return 100
+        h = -sum(p * math.log2(p) for p in probs)
+        h_max = math.log2(max(k_min, len(probs)))
+        score = max(0.0, min(1.0, 1.0 - (h / max(1e-6, h_max))))
+        return int(round(score * 100.0))
+
+    def _finalize_player_habits(self, player_behavior: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Rank players by mathematical behavioral fingerprints & habit stability without hardcoding map roles."""
+        prelim: List[Dict[str, Any]] = []
+        for pb in player_behavior.values():
+            rn = int(pb["rounds"])
+            if rn <= 0:
+                continue
+            m_cnt = len(pb["matches"])
+            fc_pct = round(100.0 * pb["first_contact"] / rn, 1)
+            fk_pct = round(100.0 * pb["first_kill"] / rn, 1)
+            util_avg = round(pb["opening_utils"] / float(rn), 2)
+            solo_pct = round(100.0 * pb["solo_rounds"] / max(1, pb["solo_eligible"]), 1) if pb["solo_eligible"] else 0.0
+            ct_push_pct = round(100.0 * pb["ct_pushes"] / max(1, pb["ct_rounds"]), 1) if pb["ct_rounds"] else 0.0
+
+            t_cons = self._entropy_consistency(pb["t_macros"], k_min=3)
+            ct_cons = self._entropy_consistency(pb["ct_macros"], k_min=3)
+            cons_vals = [v for v, n_s in ((t_cons, pb["t_rounds"]), (ct_cons, pb["ct_rounds"])) if n_s >= 4]
+            consistency_pct = int(round(sum(cons_vals) / len(cons_vals))) if cons_vals else 0
+
+            prelim.append({
+                "steamid": pb["steamid"],
+                "name": pb["name"],
+                "is_target": bool(pb["is_target"]),
+                "matches": m_cnt,
+                "rounds": rn,
+                "t_rounds": int(pb["t_rounds"]),
+                "ct_rounds": int(pb["ct_rounds"]),
+                "consistency_pct": consistency_pct,
+                "t_consistency_pct": t_cons,
+                "ct_consistency_pct": ct_cons,
+                "first_contact_pct": fc_pct,
+                "first_kill_pct": fk_pct,
+                "utils_per_round": util_avg,
+                "solo_pct": solo_pct,
+                "ct_push_pct": ct_push_pct,
+                "t_top_zones": [z for z, _ in pb["t_zones"].most_common(2)],
+                "ct_top_zones": [z for z, _ in pb["ct_zones"].most_common(2)],
+            })
+
+        # Compute squad baseline (prefer multi-match stack members so tags are relative & non-redundant)
+        multi_m = [x for x in prelim if x["matches"] >= 2]
+        base_pool = multi_m if len(multi_m) >= 2 else [x for x in prelim if x["rounds"] >= 8]
+        avg_u = (sum(x["utils_per_round"] for x in base_pool) / len(base_pool)) if base_pool else 1.2
+        avg_fc = (sum(x["first_contact_pct"] for x in base_pool) / len(base_pool)) if base_pool else 20.0
+        avg_solo = (sum(x["solo_pct"] for x in base_pool) / len(base_pool)) if base_pool else 22.0
+
+        out: List[Dict[str, Any]] = []
+        for x in prelim:
+            rn = x["rounds"]
+            t_cons, ct_cons = x["t_consistency_pct"], x["ct_consistency_pct"]
+            # Pure math tags: behavioral standouts first, then stability/spawn-fill trait
+            tags: List[str] = []
+            if t_cons >= 55 and ct_cons >= 55 and rn >= 12:
+                tags.append("双边习惯稳")
+            elif ct_cons >= 55 and x["ct_rounds"] >= 8:
+                tags.append("CT习惯稳")
+            elif t_cons >= 55 and x["t_rounds"] >= 8:
+                tags.append("T习惯稳")
+
+            if x["utils_per_round"] >= max(1.45, avg_u * 1.22) and rn >= 10:
+                tags.append("道具核心")
+            if x["first_contact_pct"] >= max(23.5, avg_fc * 1.18) and rn >= 10:
+                tags.append("爱抢首杀")
+            if x["solo_pct"] >= max(30.0, avg_solo * 1.28) and x["t_rounds"] >= 8:
+                tags.append("偏单走/断后")
+            if x["ct_push_pct"] >= 24.0 and x["ct_rounds"] >= 6:
+                tags.append("爱前压")
+            if x["consistency_pct"] <= 24 and rn >= 12:
+                tags.append("按身位补位")
+            if not tags:
+                tags.append("均衡补位")
+
+            x["tags"] = tags[:3]
+            out.append(x)
+
+        out.sort(key=lambda x: (0 if x["is_target"] else 1, -x["matches"], -x["rounds"], -x["consistency_pct"]))
+        return out
+
     def _build_gun_timing(
         self,
         round_records: List[Dict[str, Any]],
         ct_push_events: List[Dict[str, Any]],
     ) -> Dict[str, Any]:
-        """Compute CS2 gun-round timing windows (opening control, first contact, execute/plant phases)."""
+        """Compute clean, zero-overfit Gun-Round First-Kill Timing histograms (<15s / 15-25s / 25-40s / >40s)."""
         out: Dict[str, Any] = {}
-
-        # --- T-side Gun Rounds ---
-        t_full = [x for x in round_records if x["side"] == "T" and x["econ"] == "full"]
-        tn = len(t_full)
-        t_utils = [x["first_util_sec"] for x in t_full if x.get("first_util_sec") is not None]
-        t_fks = [x["fk_sec"] for x in t_full if x.get("fk_sec") is not None]
-        t_plants = [x["bomb_plant_sec"] for x in t_full if x.get("bomb_plant_sec") is not None]
-        mid_ctrl_n = sum(1 for x in t_full if x.get("via_mid"))
-        t_open_sum = {k: sum(int((x.get("lane_counts") or {}).get(k, 0)) for x in t_full) for k in MACRO_SITES}
-        t_open_avg = {k: round(t_open_sum[k] / float(max(1, tn)), 1) for k in MACRO_SITES}
-
-        buckets_def = [
-            ("fast", "快攻提速 (<32s)", lambda sec: sec < 32.0),
-            ("mid", "中期控图执行 (32~58s)", lambda sec: 32.0 <= sec <= 58.0),
-            ("late", "后期压哨爆弹 (>58s)", lambda sec: sec > 58.0),
+        fk_bins_def = [
+            ("lt15", "<15s 速碰", lambda s: s < 15.0),
+            ("15_25", "15~25s 控图首碰", lambda s: 15.0 <= s < 25.0),
+            ("25_40", "25~40s 中期接敌", lambda s: 25.0 <= s < 40.0),
+            ("gt40", ">40s 慢摸后期", lambda s: s >= 40.0),
         ]
-        phase_items: Dict[str, List[Dict[str, Any]]] = {"fast": [], "mid": [], "late": []}
-        for x in t_full:
-            if x.get("bomb_plant_sec") is not None:
-                ref_sec = float(x["bomb_plant_sec"])
-            elif x.get("fk_sec") is not None:
-                # Estimate execute timing relative to first contact when no plant occurred
-                ref_sec = float(x["fk_sec"]) + 16.0
-            else:
-                ref_sec = 42.0
-            if ref_sec < 32.0:
-                phase_items["fast"].append(x)
-            elif ref_sec <= 58.0:
-                phase_items["mid"].append(x)
-            else:
-                phase_items["late"].append(x)
 
-        phases_out = []
-        for pk, plabel, _ in buckets_def:
-            sub = phase_items[pk]
-            cnt = len(sub)
-            sc = Counter(x["team_macro"] for x in sub)
-            top_s = sc.most_common(1)[0][0] if sc else "-"
-            wins = sum(1 for x in sub if x["is_win"])
-            phases_out.append({
-                "key": pk,
-                "label": plabel,
-                "count": cnt,
-                "pct": round(100.0 * cnt / tn) if tn else 0,
-                "top_site": top_s,
-                "site_counts": {k: sc.get(k, 0) for k in MACRO_SITES},
-                "win_rate_pct": round(100.0 * wins / cnt, 1) if cnt else 0.0,
-            })
+        for side in ("T", "CT"):
+            sub_full = [x for x in round_records if x["side"] == side and x["econ"] == "full"]
+            n_tot = len(sub_full)
+            fk_recs = [x for x in sub_full if x.get("fk_sec") is not None]
+            fk_secs = sorted(float(x["fk_sec"]) for x in fk_recs)
+            n_fk = len(fk_secs)
 
-        avg_u_t = round(sum(t_utils) / len(t_utils), 1) if t_utils else 0.0
-        avg_fk_t = round(sum(t_fks) / len(t_fks), 1) if t_fks else 0.0
-        avg_pl_t = round(sum(t_plants) / len(t_plants), 1) if t_plants else 0.0
-        mid_ctrl_pct = round(100.0 * mid_ctrl_n / tn) if tn else 0
+            avg_fk = round(sum(fk_secs) / n_fk, 1) if n_fk else 0.0
+            med_fk = round(fk_secs[n_fk // 2], 1) if n_fk else 0.0
+            got_fk_recs = [x for x in fk_recs if x.get("team_got_fk") is True]
+            got_fk_pct = round(100.0 * len(got_fk_recs) / n_fk, 1) if n_fk else 0.0
+            win_after_fk = round(
+                100.0 * sum(1 for x in got_fk_recs if x["is_win"]) / len(got_fk_recs), 1
+            ) if got_fk_recs else 0.0
 
-        t_lines: List[str] = []
-        if tn > 0:
-            t_lines.append(
-                f"开局抢图(0-15s)：{mid_ctrl_pct}% 长枪局先控中(均{t_open_avg['中路']}人)，首颗道具均时 {avg_u_t}s · 首杀均时 {avg_fk_t}s"
-                + (f" · 下包均时 {avg_pl_t}s" if avg_pl_t > 0 else "")
-            )
-            dom_ph = max(phases_out, key=lambda p: p["count"])
-            t_lines.append(
-                f"爆弹时间分布：以「{dom_ph['label']}」为主({dom_ph['pct']}%，偏打{dom_ph['top_site']}，胜率{dom_ph['win_rate_pct']:.0f}%)；"
-                f"快攻(<32s) {phases_out[0]['pct']}%({phases_out[0]['top_site']}) / 压哨(>58s) {phases_out[2]['pct']}%({phases_out[2]['top_site']})"
-            )
+            utils = [x["first_util_sec"] for x in sub_full if x.get("first_util_sec") is not None]
+            plants = [x["bomb_plant_sec"] for x in sub_full if x.get("bomb_plant_sec") is not None]
+            avg_u = round(sum(utils) / len(utils), 1) if utils else 0.0
+            avg_pl = round(sum(plants) / len(plants), 1) if plants else 0.0
+            mid_ctrl_n = sum(1 for x in sub_full if x.get("via_mid"))
+            mid_ctrl_pct = round(100.0 * mid_ctrl_n / n_tot) if n_tot else 0
 
-        out["T"] = {
-            "n": tn,
-            "mid_control_pct": mid_ctrl_pct,
-            "opening_shape_avg": t_open_avg,
-            "avg_first_util_sec": avg_u_t,
-            "avg_first_kill_sec": avg_fk_t,
-            "avg_plant_sec": avg_pl_t,
-            "phases": phases_out,
-            "summary_lines": t_lines,
-        }
+            fk_buckets = []
+            for bk, blbl, pred_fn in fk_bins_def:
+                b_recs = [x for x in fk_recs if pred_fn(float(x["fk_sec"]))]
+                cnt = len(b_recs)
+                wins = sum(1 for x in b_recs if x["is_win"])
+                got_cnt = sum(1 for x in b_recs if x.get("team_got_fk") is True)
+                fk_buckets.append({
+                    "key": bk,
+                    "label": blbl,
+                    "count": cnt,
+                    "pct": round(100.0 * cnt / n_fk) if n_fk else 0,
+                    "got_fk_pct": round(100.0 * got_cnt / cnt) if cnt else 0,
+                    "win_rate_pct": round(100.0 * wins / cnt, 1) if cnt else 0.0,
+                })
 
-        # --- CT-side Gun Rounds ---
-        ct_full = [x for x in round_records if x["side"] == "CT" and x["econ"] == "full"]
-        cn = len(ct_full)
-        ct_utils = [x["first_util_sec"] for x in ct_full if x.get("first_util_sec") is not None]
-        ct_fks = [x["fk_sec"] for x in ct_full if x.get("fk_sec") is not None]
-        ct_pushes = [e for e in ct_push_events if e.get("econ") == "full"]
-        ct_push_secs = sorted(float(e["sec"]) for e in ct_pushes)
-        ct_push_zones = Counter(e["zone"] for e in ct_pushes)
-        ct_open_sum = {k: sum(int((x.get("lane_counts") or {}).get(k, 0)) for x in ct_full) for k in MACRO_SITES}
-        ct_open_avg = {k: round(ct_open_sum[k] / float(max(1, cn)), 1) for k in MACRO_SITES}
-        ct_push_rounds = len({(e["demo_id"], e["round_num"]) for e in ct_pushes})
-        ct_push_pct = round(100.0 * ct_push_rounds / cn) if cn else 0
-        avg_u_ct = round(sum(ct_utils) / len(ct_utils), 1) if ct_utils else 0.0
-        avg_fk_ct = round(sum(ct_fks) / len(ct_fks), 1) if ct_fks else 0.0
-        push_window = f"{ct_push_secs[0]:.1f}s~{ct_push_secs[-1]:.1f}s" if ct_push_secs else "-"
-        top_pz = ct_push_zones.most_common(1)[0][0] if ct_push_zones else "-"
+            ct_pushes = [e for e in ct_push_events if e.get("econ") == "full"] if side == "CT" else []
+            ct_push_secs = sorted(float(e["sec"]) for e in ct_pushes)
+            ct_push_rounds = len({(e["demo_id"], e["round_num"]) for e in ct_pushes})
+            ct_push_pct = round(100.0 * ct_push_rounds / n_tot) if (side == "CT" and n_tot) else 0
+            push_window = f"{ct_push_secs[0]:.1f}s~{ct_push_secs[-1]:.1f}s" if ct_push_secs else "-"
+            top_pz = Counter(e["zone"] for e in ct_pushes).most_common(1)[0][0] if ct_pushes else "-"
 
-        ct_lines: List[str] = []
-        if cn > 0:
-            ct_lines.append(
-                f"开局布防(7-13s)：均兵力 {ct_open_avg['A区']}A - {ct_open_avg['中路']}中 - {ct_open_avg['B区']}B；"
-                f"首颗反制道具均时 {avg_u_ct}s · 首杀均时 {avg_fk_ct}s"
-            )
-            ct_lines.append(
-                f"长枪前压 Timing：{ct_push_pct}% 长枪局有前压({ct_push_rounds}/{cn}局)，集中时间窗 {push_window}，高频点 {top_pz}"
-            )
+            lines: List[str] = []
+            if n_fk > 0:
+                lines.append(
+                    f"长枪第一时间击杀 (n={n_fk})：中位 {med_fk}s · 均值 {avg_fk}s · 拿首杀率 {got_fk_pct}%（拿首杀后胜率 {win_after_fk:.0f}%）"
+                )
+                peak_b = max(fk_buckets, key=lambda b: b["count"])
+                lines.append(
+                    f"最集中交火段：「{peak_b['label']}」占 {peak_b['pct']}% ({peak_b['count']}/{n_fk}局)"
+                    + (f" · 先抢中率 {mid_ctrl_pct}% · 下包均时 {avg_pl}s" if side == "T" and avg_pl > 0 else "")
+                    + (f" · CT前压 {ct_push_pct}% ({push_window} {top_pz})" if side == "CT" and ct_push_pct > 0 else "")
+                )
 
-        out["CT"] = {
-            "n": cn,
-            "opening_shape_avg": ct_open_avg,
-            "avg_first_util_sec": avg_u_ct,
-            "avg_first_kill_sec": avg_fk_ct,
-            "early_push_pct": ct_push_pct,
-            "push_window": push_window,
-            "top_push_zone": top_pz,
-            "summary_lines": ct_lines,
-        }
+            out[side] = {
+                "n": n_tot,
+                "fk_n": n_fk,
+                "median_fk_sec": med_fk,
+                "avg_first_kill_sec": avg_fk,
+                "got_fk_pct": got_fk_pct,
+                "win_after_fk_pct": win_after_fk,
+                "mid_control_pct": mid_ctrl_pct,
+                "avg_first_util_sec": avg_u,
+                "avg_plant_sec": avg_pl,
+                "early_push_pct": ct_push_pct,
+                "push_window": push_window,
+                "top_push_zone": top_pz,
+                "fk_buckets": fk_buckets,
+                "summary_lines": lines,
+            }
         return out
 
     def _generate_snowball_playbook(
@@ -1806,115 +1970,96 @@ class OpponentScoutingEngine:
         stack_teammates: List[Dict[str, Any]],
         signature_utilities: List[Dict[str, Any]],
         focus_side: str = "ALL",
+        gun_timing: Optional[Dict[str, Any]] = None,
+        player_habits: Optional[List[Dict[str, Any]]] = None,
     ) -> List[str]:
-        tips: List[str] = []
+        """Generate purely objective statistical facts with exact x/n counts (zero overfitted advice templates)."""
+        facts: List[str] = []
+        side_key = "CT" if focus_side == "CT" else "T"
 
         t_pistol = predictions["T"]["pistol"]
         ct_pistol = predictions["CT"]["pistol"]
-        t_full = predictions["T"]["full"]
-        ct_full = predictions["CT"]["full"]
         t_force = predictions["T"]["force"]
         ct_force = predictions["CT"]["force"]
+        gt = (gun_timing or {}).get(side_key) or {}
+        habits = player_habits or []
 
-        # 1. R1 Pistol round counter (prioritize requested side)
-        if focus_side == "CT" and ct_pistol["n"] > 0:
-            cz = ct_pistol["top_zone"]
-            cp = ct_pistol["macro_probs"][cz]
+        # 1. Pistol round basic statistics (exact x/n counts, zero rigid advice)
+        if side_key == "CT" and ct_pistol["n"] > 0:
             shape = ct_pistol.get("avg_shape") or "-"
-            if ct_pistol.get("ct_balanced"):
-                tips.append(
-                    f"R1 手枪局(对CT)：对手开局多为均衡默认 {shape} (n={ct_pistol['n']})，{target_name} 常守 {ct_pistol['top_subzone']}；"
-                    f"建议用抱团爆弹或中夹撕开单人/双人薄弱防区。"
-                )
-            else:
-                tips.append(
-                    f"R1 手枪局(对CT)：对手防线偏重 {cz}（兵力占 {cp}%，常见 {shape}，n={ct_pistol['n']}），{target_name} 常守 {ct_pistol['top_subzone']}；"
-                    f"建议避开重防区，集中火力冲击另一侧薄弱点。"
-                )
+            ad = ct_pistol.get("avg_defenders") or {}
+            facts.append(
+                f"手枪局基础统计 (CT, n={ct_pistol['n']})：7-13s 开局均值站位 {shape}"
+                f"（A均{ad.get('A区', 0):.1f} / 中均{ad.get('中路', 0):.1f} / B均{ad.get('B区', 0):.1f}），手枪胜率 {ct_pistol.get('win_rate_pct', 0):.0f}%。"
+            )
         elif t_pistol["n"] > 0:
-            tz = t_pistol["top_zone"]
-            tp = t_pistol["macro_probs"][tz]
-            sub = t_pistol["top_subzone"]
+            cnts = t_pistol.get("counts") or {}
             vm = int(t_pistol.get("via_mid_count") or 0)
-            mid_hint = f"，其中{vm}局走中夹" if (vm > 0 and tz != "中路") else ""
-            sample_tag = f"n={t_pistol['n']}" + ("，小样本供参考" if t_pistol["n"] <= 3 else "")
-            tips.append(
-                f"R1 手枪局(对T)：对手落点 {tz} 占 {tp}% ({sample_tag}{mid_hint})，{target_name} 常出现在 {sub}；"
-                f"我方CT可前置道具阻断 {sub} 首波接敌，优先防 {tz} 主攻。"
+            mid_note = f"，含{vm}局走中夹" if vm > 0 else ""
+            facts.append(
+                f"手枪局基础统计 (T, n={t_pistol['n']})：最终落点 A:{cnts.get('A区', 0)}/{t_pistol['n']} · "
+                f"中:{cnts.get('中路', 0)}/{t_pistol['n']} · B:{cnts.get('B区', 0)}/{t_pistol['n']}"
+                f"{mid_note}，手枪胜率 {t_pistol.get('win_rate_pct', 0):.0f}%。"
             )
         elif ct_pistol["n"] > 0:
-            cz = ct_pistol["top_zone"]
-            cp = ct_pistol["macro_probs"][cz]
-            tips.append(
-                f"R1 手枪局(对CT)：对手防守偏重 {cz} ({cp}%, n={ct_pistol['n']})，建议避开主防区或用集合提速打另一侧薄弱点。"
+            facts.append(
+                f"手枪局基础统计 (CT, n={ct_pistol['n']})：7-13s 均值布防 {ct_pistol.get('avg_shape', '-')}，胜率 {ct_pistol.get('win_rate_pct', 0):.0f}%。"
             )
 
-        # 2. R2/R3 Anti-force & CT Push check
-        ct_push_pct = ct_aggression["team_push_pct"]
-        fav_push = ct_aggression["favorite_team_zone"]
-        force_ct_push = ct_aggression["by_econ"]["force"]["team_push_pct"]
-        if ct_aggression["ct_rounds"] > 0 and ct_push_pct >= 20.0 and fav_push != "-":
-            top_pusher = ct_aggression["top_pushers"][0]["name"] if ct_aggression["top_pushers"] else target_name
-            tips.append(
-                f"R2/R3 防前压：CT有 {ct_push_pct}% 回合(<14s)前压(强起 {force_ct_push}%)，高频点 {fav_push}({top_pusher})；赢R1后先架 {fav_push} 防翻盘。"
-            )
-        elif focus_side == "CT" and ct_force["n"] > 0:
-            cz = ct_force["top_zone"]
-            cp = ct_force["macro_probs"][cz]
-            tips.append(
-                f"R2/R3 破强起(对CT)：对手强起布防偏重 {cz} ({cp}%, n={ct_force['n']})，可先控外围逼道具再转点。"
-            )
-        elif t_force["n"] > 0:
-            fz = t_force["top_zone"]
-            fp = t_force["macro_probs"][fz]
-            tips.append(
-                f"R2/R3 反强起(对T)：对手强起/半起主攻 {fz} ({fp}%, n={t_force['n']})，我方起冲锋枪/步枪时优先双架 {t_force['top_subzone']} 收割。"
+        # 2. Gun-round First-Kill Timing distribution
+        if gt.get("fk_n", 0) > 0:
+            bks = gt.get("fk_buckets") or []
+            peak = max(bks, key=lambda b: b["count"]) if bks else None
+            peak_str = f"，最集中段「{peak['label']}」{peak['count']}/{gt['fk_n']}局({peak['pct']}%)" if peak else ""
+            facts.append(
+                f"长枪第一时间击杀 ({side_key}, n={gt['fk_n']})：中位 {gt['median_fk_sec']}s · 均值 {gt['avg_first_kill_sec']}s · "
+                f"拿首杀率 {gt['got_fk_pct']:.0f}%（拿首杀胜率 {gt['win_after_fk_pct']:.0f}%）{peak_str}。"
             )
 
-        # 3. R3/R4 First gun-round read
-        if focus_side == "CT" and ct_full["n"] >= 3:
-            cz = ct_full["top_zone"]
-            cp = ct_full["macro_probs"][cz]
-            tips.append(
-                f"R3/R4 首个长枪局(对CT)：对手长枪布防偏重 {cz} ({cp}%, n={ct_full['n']})，首杀均时 {opening_pace['CT']['avg_first_kill_sec']}s({opening_pace['CT']['style_tag']})；"
-                f"建议先抢中/控图逼出 {target_name}({ct_full['top_subzone']}) 轮转再爆弹。"
-            )
-        elif t_full["n"] >= 3:
-            fz = t_full["top_zone"]
-            fp = t_full["macro_probs"][fz]
-            pace_t = opening_pace["T"]
-            other = "B区" if fz == "A区" else "A区"
-            tips.append(
-                f"R3/R4 首个长枪局(对T)：对手长枪主攻 {fz} ({fp}%, n={t_full['n']})，首杀均时 {pace_t['avg_first_kill_sec']}s({pace_t['style_tag']})；"
-                f"建议在 {t_full['top_subzone']} 保留反制燃烧瓶/闪光，{other} 保持单人信息位随时回防。"
-            )
-        elif ct_full["n"] >= 3:
-            cz = ct_full["top_zone"]
-            cp = ct_full["macro_probs"][cz]
-            tips.append(
-                f"R3/R4 首个长枪局(对CT)：对手长枪布防偏重 {cz} ({cp}%, n={ct_full['n']})，开局 {opening_pace['CT']['avg_first_kill_sec']}s 左右接敌，建议先控中路逼出回防再爆弹。"
+        # 3. Position-agnostic mathematical habit detection (prefer multi-match squad members so 1-game randoms don't pollute!)
+        multi_eligible = [p for p in habits if p.get("matches", 0) >= 2 and p.get("rounds", 0) >= 12]
+        eligible = multi_eligible if len(multi_eligible) >= 2 else [p for p in habits if p.get("rounds", 0) >= 8]
+        if eligible:
+            c_field = "ct_consistency_pct" if side_key == "CT" else "t_consistency_pct"
+            best_stab = max(eligible, key=lambda p: (p.get(c_field, p["consistency_pct"]), p["rounds"]))
+            best_fc = max(eligible, key=lambda p: (p["first_contact_pct"], p["rounds"]))
+            best_u = max(eligible, key=lambda p: (p["utils_per_round"], p["rounds"]))
+            stab_v = best_stab.get(c_field, best_stab["consistency_pct"])
+            stab_lbl = "路线最固定" if stab_v >= 45 else "全员偏按身位补位，相对最稳"
+            facts.append(
+                f"数学习惯识别(不绑死位置)：{stab_lbl} {best_stab['name']}(规律度{stab_v}%) · "
+                f"首接触最高 {best_fc['name']}({best_fc['first_contact_pct']:.0f}%) · "
+                f"开局道具最多 {best_u['name']}({best_u['utils_per_round']:.1f}颗/局)。"
             )
 
-        # 4. Recurring stack duo vulnerability
-        if stack_teammates:
+        # 4. CT early aggression (<14s) & Force-buy raw counts
+        ct_push_pct = ct_aggression.get("team_push_pct", 0.0)
+        fav_push = ct_aggression.get("favorite_team_zone", "-")
+        force_ct_push = (ct_aggression.get("by_econ", {}).get("force") or {}).get("team_push_pct", 0.0)
+        parts: List[str] = []
+        if ct_aggression.get("ct_rounds", 0) > 0:
+            p_str = f"CT<14s前压 {ct_push_pct:.0f}%({ct_aggression.get('team_pushes', 0)}/{ct_aggression['ct_rounds']}局，强起{force_ct_push:.0f}%)"
+            if fav_push and fav_push != "-":
+                p_str += f" 高频点 {fav_push}"
+            parts.append(p_str)
+        if side_key == "T" and t_force["n"] > 0:
+            fc = t_force.get("counts") or {}
+            parts.append(f"T强起(n={t_force['n']}) A:{fc.get('A区', 0)}/中:{fc.get('中路', 0)}/B:{fc.get('B区', 0)}")
+        elif side_key == "CT" and ct_force["n"] > 0:
+            parts.append(f"CT强起(n={ct_force['n']}) 均值布防 {ct_force.get('avg_shape', '-')}")
+        if parts:
+            facts.append("前压与强起硬数据：" + "；".join(parts) + "。")
+
+        # 5. Recurring duo sync (pure fact, no prescriptive advice)
+        if len(facts) < 4 and stack_teammates:
             duo = stack_teammates[0]
             if duo["shared_matches"] >= 2:
-                tips.append(
-                    f"拆解常驻车队联动：{target_name} 与 {duo['name']} 同队 {duo['shared_matches']} 场，"
-                    f"开局同步率 {duo['duo_sync_pct']}%（T常走 {duo['t_pref_zone']} / CT常守 {duo['ct_pref_zone']}）；"
-                    f"开局给一颗隔断烟/闪光拆散双人补枪，更容易打出人数优势拿满 3-0/4-0。"
+                facts.append(
+                    f"车队同排同步统计：{target_name} 与 {duo['name']} 同队 {duo['shared_matches']} 场，"
+                    f"开局双人近距同步率 {duo['duo_sync_pct']:.0f}%。"
                 )
 
-        # 5. Signature opening utility counter
-        if signature_utilities:
-            u0 = signature_utilities[0]
-            if u0["use_count"] >= 2 or len(tips) < 4:
-                tips.append(
-                    f"反制招牌开局道具：{u0['thrower']} 在 {u0['sec']}s 高频使用 {u0['zone']} {u0['kind_cn']}({u0['style']}，共{u0['use_count']}次)；"
-                    f"开局前 {max(2, int(u0['sec']))}s 切忌干拉该点，可用瞬爆闪或反烟雾抢回视野。"
-                )
-
-        return tips[:5]
+        return facts[:4]
 
     def _build_radar_overlay(
         self,
@@ -2276,21 +2421,13 @@ class OpponentScoutingEngine:
         pace = dossier.get("details", {}).get("opening_pace", {}).get(side_u, {})
         ct_agg = dossier.get("details", {}).get("ct_aggression", {})
         gun_t = (dossier.get("details", {}).get("gun_timing") or {}).get(side_u, {})
-        if focus == "full" and gun_t.get("n", 0) > 0:
-            if side_u == "T":
-                kpi_items = [
-                    ("长枪胜率", f"{focus_pred.get('win_rate_pct', 0):.0f}%", (52, 211, 153)),
-                    ("先抢中率", f"{gun_t.get('mid_control_pct', 0)}%", (167, 139, 250)),
-                    ("首杀均时", f"{gun_t.get('avg_first_kill_sec', 0):.1f}s", (248, 250, 252)),
-                    ("下包均时", f"{gun_t.get('avg_plant_sec', 0):.0f}s" if gun_t.get("avg_plant_sec") else "-", accent),
-                ]
-            else:
-                kpi_items = [
-                    ("长枪胜率", f"{focus_pred.get('win_rate_pct', 0):.0f}%", (52, 211, 153)),
-                    ("首杀均时", f"{gun_t.get('avg_first_kill_sec', 0):.1f}s", (248, 250, 252)),
-                    ("首道具", f"{gun_t.get('avg_first_util_sec', 0):.1f}s", accent),
-                    ("长枪前压", f"{gun_t.get('early_push_pct', 0)}%", (248, 113, 113)),
-                ]
+        if focus == "full" and gun_t.get("fk_n", 0) > 0:
+            kpi_items = [
+                ("长枪胜率", f"{focus_pred.get('win_rate_pct', 0):.0f}%", (52, 211, 153)),
+                ("首杀中位", f"{gun_t.get('median_fk_sec', 0):.1f}s", (248, 250, 252)),
+                ("拿首杀率", f"{gun_t.get('got_fk_pct', 0):.0f}%", accent),
+                ("首杀胜率", f"{gun_t.get('win_after_fk_pct', 0):.0f}%", (167, 139, 250)),
+            ]
         elif focus == "pistol" and focus_pred.get("n", 0) > 0:
             kpi_items = [
                 ("手枪胜率", f"{focus_pred.get('win_rate_pct', 0):.0f}%", (52, 211, 153)),
@@ -2459,11 +2596,6 @@ class OpponentScoutingEngine:
             od.ellipse([(ax - inner_r, ay - inner_r), (ax + inner_r, ay + inner_r)], outline=(*sc, 105), width=1)
             ring_label_specs.append((site, ax, ay, pct, cnt, sc))
 
-        if top_bubbles:
-            tb0 = top_bubbles[0]
-            bx0, by0 = float(tb0["cx"]) * rsize, float(tb0["cy"]) * rsize
-            od.ellipse([(bx0 - 6, by0 - 6), (bx0 + 6, by0 + 6)], fill=(255, 255, 255, 235), outline=(15, 23, 42, 255), width=2)
-
         label_rects: List[Tuple[float, float, float, float]] = []
         for site, ax, ay, pct, cnt, sc in ring_label_specs:
             # Label pill centered at ring (clamped inside radar)
@@ -2484,11 +2616,16 @@ class OpponentScoutingEngine:
             od.text((lx + (lw - sw) / 2, ly + 22), lbl_sub, font=f_ring_sub, fill=(*sc, 255))
             label_rects.append((lx, ly, lx + lw, ly + lh))
 
-        # 4) Non-overlapping smart callout tag for target's #1 subzone centroid
-        if top_bubbles:
+        # 4) Show hotspot dot + callout ONLY when math consistency >= 45% (zero orphan dot for spawn-fillers!)
+        habits_all = dossier.get("player_habits") or []
+        target_habit = next((p for p in habits_all if p.get("is_target")), None)
+        c_key_side = "ct_consistency_pct" if side_u == "CT" else "t_consistency_pct"
+        target_side_cons = int((target_habit or {}).get(c_key_side, (target_habit or {}).get("consistency_pct", 0)))
+        if top_bubbles and target_side_cons >= 45:
             tb = top_bubbles[0]
             bx, by = float(tb["cx"]) * rsize, float(tb["cy"]) * rsize
-            tag = f"常驻:{tb['name']} ({tb['pct']:.0f}%)"
+            od.ellipse([(bx - 6, by - 6), (bx + 6, by + 6)], fill=(255, 255, 255, 235), outline=(15, 23, 42, 255), width=2)
+            tag = f"高频习惯:{tb['name']} ({tb['pct']:.0f}%)"
             tw = _text_width(od, tag, f_ring_sub) + 14
             th = 22
             cand_offsets = [
@@ -2584,11 +2721,11 @@ class OpponentScoutingEngine:
         # ---------------- Right Column: Structured Tactical Cards ----------------
         cx0, cw = 760, 648
 
-        # Card 1: Economy-Split Direction Predictor (y: 130..404, h=274)
+        # Card 1: Economy-Split Direction Stats (y: 130..404, h=274)
         c1y0, c1y1 = 130, 404
         draw.rounded_rectangle([(cx0, c1y0), (cx0 + cw, c1y1)], radius=14, fill=(15, 23, 42, 240), outline=(51, 65, 85, 220), width=1)
         draw.rectangle([(cx0 + 16, c1y0 + 16), (cx0 + 21, c1y0 + 36)], fill=(*accent, 255))
-        c1_title = "经济局方向预测" + ("（进攻端 T）" if side_u == "T" else "（防守端 CT）")
+        c1_title = "分经济方向基础统计" + ("（进攻端 T）" if side_u == "T" else "（防守端 CT · 7-13s兵力）")
         draw.text((cx0 + 30, c1y0 + 15), c1_title, font=f_sec, fill=(248, 250, 252, 255))
 
         # Legend dots for stacked bar
@@ -2600,9 +2737,9 @@ class OpponentScoutingEngine:
             lx_bar += 62
 
         row_specs = [
-            ("pistol", "手枪局预测"),
-            ("force", "强起局预测"),
-            ("full", "长枪局预测"),
+            ("pistol", "手枪局统计"),
+            ("force", "强起局统计"),
+            ("full", "长枪局统计"),
         ]
         ry = c1y0 + 52
         for ec_key, ec_title in row_specs:
@@ -2622,14 +2759,22 @@ class OpponentScoutingEngine:
             draw.text((cx0 + 28, ry + 8), f"{ec_title}  (n={n_val})", font=f_bold14, fill=(241, 245, 249, 255))
 
             # Confidence pill (pre-blended RGB so Pillow 13 renders text cleanly)
-            cp_txt = f"置信度:{conf}"
+            cp_txt = f"样本量:{conf}"
             cp_w = _text_width(draw, cp_txt, f_reg12) + 16
             cp_bg = _blend_rgb(conf_col, (23, 33, 52), 0.18)
             draw.rounded_rectangle([(cx0 + cw - 28 - cp_w, ry + 7), (cx0 + cw - 28, ry + 27)], radius=5, fill=(*cp_bg, 255), outline=(*conf_col, 255), width=1)
             draw.text((cx0 + cw - 20 - cp_w, ry + 9), cp_txt, font=f_reg12, fill=(*conf_col, 255))
 
-            # Headline subzone text right beside title
-            sub_info = _truncate_text(draw, f"本人常走: {cell.get('top_subzone', '-')}", f_reg12, 250)
+            # Objective raw count / defender shape right beside title (no hardcoded player spot!)
+            if n_val > 0:
+                if side_u == "CT":
+                    raw_sub = f"均值布防: {cell.get('avg_shape', '-')}  |  胜率 {cell.get('win_rate_pct', 0):.0f}%"
+                else:
+                    cc = cell.get("counts") or {}
+                    raw_sub = f"原始局数: A:{cc.get('A区', 0)} / 中:{cc.get('中路', 0)} / B:{cc.get('B区', 0)}  |  胜率 {cell.get('win_rate_pct', 0):.0f}%"
+            else:
+                raw_sub = "-"
+            sub_info = _truncate_text(draw, raw_sub, f_reg12, 285)
             draw.text((cx0 + 215, ry + 10), sub_info, font=f_reg12, fill=(148, 163, 184, 255))
 
             # Stacked horizontal probability bar
@@ -2659,27 +2804,23 @@ class OpponentScoutingEngine:
 
             ry += 74
 
-        # Card 2: Key Habits & Early Snowball Playbook (y: 420..688, h=268)
+        # Card 2: Objective Statistical Summary & First-Kill Timing (y: 420..688, h=268)
         c2y0, c2y1 = 420, 688
         draw.rounded_rectangle([(cx0, c2y0), (cx0 + cw, c2y1)], radius=14, fill=(15, 23, 42, 240), outline=(51, 65, 85, 220), width=1)
         draw.rectangle([(cx0 + 16, c2y0 + 16), (cx0 + 21, c2y0 + 36)], fill=(52, 211, 153, 255))
-        draw.text((cx0 + 30, c2y0 + 15), "关键习惯细节 & 前 4 分针对建议 (3:0 / 4:0)", font=f_sec, fill=(248, 250, 252, 255))
+        draw.text((cx0 + 30, c2y0 + 15), "基础统计事实 & 长枪首杀 Timing · 数学习惯", font=f_sec, fill=(248, 250, 252, 255))
 
-        # Mini stat banner inside Card 2 (show Gun Timing when full/T, or Pistol/CT focus)
-        if focus == "full" and gun_t.get("n", 0) > 0:
-            if side_u == "T":
-                phs = gun_t.get("phases") or []
-                short_lbls = {"fast": "快攻<32s", "mid": "中控32-58s", "late": "压哨>58s"}
-                ph_txt = " | ".join(f"{short_lbls.get(p['key'], p['key'])} {p['pct']}%({p['top_site'].replace('区','')})" for p in phs)
-                pl_s = f"{gun_t.get('avg_plant_sec', 0):.0f}s" if gun_t.get("avg_plant_sec") else "-"
-                mini_line = f"Timing: {ph_txt} | 首道具{gun_t.get('avg_first_util_sec', 0)}s / 下包{pl_s}"
-            else:
-                mini_line = f"长枪Timing: 首道具 {gun_t.get('avg_first_util_sec', 0)}s | 前压 {gun_t.get('early_push_pct', 0)}% ({gun_t.get('push_window', '-')}, {gun_t.get('top_push_zone', '-')})"
+        # Mini stat banner inside Card 2 (Gun First-Kill Timing histogram!)
+        fks = gun_t.get("fk_buckets") or []
+        short_fk = {"lt15": "<15s", "15_25": "15-25s", "25_40": "25-40s", "gt40": ">40s"}
+        if fks and gun_t.get("fk_n", 0) > 0:
+            fk_txt = " | ".join(f"{short_fk.get(b['key'], b['key'])} {b['pct']}%({b['count']})" for b in fks)
+            mini_line = f"长枪首杀(n={gun_t.get('fk_n', 0)}): {fk_txt} | 中位{gun_t.get('median_fk_sec', 0)}s"
         elif side_u == "T":
             pc = all_pred.get("plant_counts", {"A区": 0, "B区": 0})
-            mini_line = f"节奏: {pace.get('style_tag', '-')} | 首杀 {pace.get('avg_first_kill_sec', 0)}s | 下包均时 {gun_t.get('avg_plant_sec', 0)}s | 下包 A:{pc.get('A区',0)} / B:{pc.get('B区',0)}"
+            mini_line = f"首杀均时 {pace.get('avg_first_kill_sec', 0)}s | 全场下包 A:{pc.get('A区',0)} / B:{pc.get('B区',0)}"
         else:
-            mini_line = f"CT前压率: 全队{ct_agg.get('team_push_pct',0):.0f}% / 本人{ct_agg.get('target_push_pct',0):.0f}% | 高频前压点: {ct_agg.get('favorite_team_zone', '-')} | 阵型: {all_pred.get('avg_shape', '-')}"
+            mini_line = f"CT<14s前压: 全队{ct_agg.get('team_push_pct',0):.0f}% ({ct_agg.get('favorite_team_zone', '-')}) | 阵型: {all_pred.get('avg_shape', '-')}"
         draw.rounded_rectangle([(cx0 + 16, c2y0 + 48), (cx0 + cw - 16, c2y0 + 76)], radius=7, fill=(30, 41, 59, 230))
         draw.text((cx0 + 26, c2y0 + 54), _truncate_text(draw, mini_line, f_reg12, cw - 52), font=f_reg12, fill=(203, 213, 225, 255))
 
@@ -2697,26 +2838,32 @@ class OpponentScoutingEngine:
                 draw.text((cx0 + 46, py + li * 19), ltxt, font=f_reg13, fill=(226, 232, 240, 255))
             py += 44 if len(wrapped) >= 2 else 30
 
-        # Card 3: Recurring Stack Teammates & Signature Utilities (y: 700..888, h=188)
+        # Card 3: Position-Agnostic Math Habit Profiles & Signature Utilities (y: 700..888, h=188)
         c3y0, c3y1 = 700, 888
         draw.rounded_rectangle([(cx0, c3y0), (cx0 + cw, c3y1)], radius=14, fill=(15, 23, 42, 240), outline=(51, 65, 85, 220), width=1)
-        mid_x = cx0 + 344
+        mid_x = cx0 + 356
         draw.line([(mid_x, c3y0 + 16), (mid_x, c3y1 - 16)], fill=(51, 65, 85, 200), width=1)
 
         draw.rectangle([(cx0 + 16, c3y0 + 15), (cx0 + 21, c3y0 + 33)], fill=(167, 139, 250, 255))
-        draw.text((cx0 + 30, c3y0 + 13), "常驻队友联动 & 习惯", font=f_bold15, fill=(248, 250, 252, 255))
+        draw.text((cx0 + 30, c3y0 + 13), "数学习惯画像 (非固定位置)", font=f_bold15, fill=(248, 250, 252, 255))
 
-        mates = (dossier.get("stack_teammates") or [])[:3]
+        habit_rows = (dossier.get("player_habits") or [])[:3]
         my = c3y0 + 44
-        for mate in mates:
-            tag = f"{mate['shared_matches']}场·同步{mate['duo_sync_pct']:.0f}%"
+        for ph in habit_rows:
+            cons_val = ph.get(c_key_side, ph.get("consistency_pct", 0))
+            top_tag = (ph.get("tags") or ["均衡补位"])[0]
+            tag = f"规律{cons_val}% · {top_tag}"
             tw = _text_width(draw, tag, f_reg12)
-            mname = _truncate_text(draw, mate["name"], f_bold13, (mid_x - cx0 - 48) - tw)
+            mname = _truncate_text(draw, ph["name"], f_bold13, (mid_x - cx0 - 48) - tw)
             draw.rounded_rectangle([(cx0 + 16, my), (mid_x - 12, my + 42)], radius=7, fill=(23, 33, 52, 255))
             draw.text((cx0 + 24, my + 4), mname, font=f_bold13, fill=(241, 245, 249, 255))
-            draw.text((mid_x - 20 - tw, my + 5), tag, font=f_reg12, fill=(167, 139, 250, 255))
-            pref_txt = _truncate_text(draw, f"T:{mate['t_pref_zone']}  |  CT:{mate['ct_pref_zone']}", f_reg12, mid_x - cx0 - 44)
-            draw.text((cx0 + 24, my + 22), pref_txt, font=f_reg12, fill=(148, 163, 184, 255))
+            t_col = (52, 211, 153) if cons_val >= 50 else ((251, 191, 36) if cons_val >= 30 else (167, 139, 250))
+            draw.text((mid_x - 20 - tw, my + 5), tag, font=f_reg12, fill=(*t_col, 255))
+            if side_u == "T":
+                stat_txt = f"{ph['matches']}场 · 首接触{ph['first_contact_pct']:.0f}% · 道具{ph['utils_per_round']:.1f}/局 · 单走{ph['solo_pct']:.0f}%"
+            else:
+                stat_txt = f"{ph['matches']}场 · 首接触{ph['first_contact_pct']:.0f}% · 道具{ph['utils_per_round']:.1f}/局 · 前压{ph['ct_push_pct']:.0f}%"
+            draw.text((cx0 + 24, my + 22), _truncate_text(draw, stat_txt, f_reg12, mid_x - cx0 - 44), font=f_reg12, fill=(148, 163, 184, 255))
             my += 47
 
         # Right side of Card 3: Signature Opening Utilities
