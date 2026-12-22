@@ -1747,6 +1747,66 @@ class OpponentScoutingEngine:
         # --- Radar Overlay Data ---
         radar_overlay = self._build_radar_overlay(resolved_map, round_records)
 
+        # --- Recent Matches Key-Rounds Index (for 1-click jump into 2D radar replay) ---
+        push_round_map: Dict[Tuple[str, int], Dict[str, Any]] = {}
+        for ev in ct_push_events:
+            k_ev = (ev["demo_id"], int(ev["round_num"]))
+            if k_ev not in push_round_map or float(ev["sec"]) < float(push_round_map[k_ev]["sec"]):
+                push_round_map[k_ev] = ev
+
+        recent_key_rounds: List[Dict[str, Any]] = []
+        recent_ids = [ms["demo_id"] for ms in match_summaries[:3]]
+        fn_by_id = {ms["demo_id"]: ms["filename"] for ms in match_summaries}
+        for mid in recent_ids:
+            m_recs = [x for x in round_records if x["demo_id"] == mid]
+            picked: List[Tuple[str, Dict[str, Any]]] = []
+            seen_r: set = set()
+            # 1) All pistol rounds (R1 / R13)
+            for x in m_recs:
+                if x["econ"] == "pistol" and x["round_num"] not in seen_r:
+                    seen_r.add(x["round_num"])
+                    picked.append(("手枪局", x))
+            # 2) First 2 gun rounds (1 per side if available)
+            for sd in ("T", "CT"):
+                for x in m_recs:
+                    if x["side"] == sd and x["econ"] == "full" and x["round_num"] not in seen_r:
+                        seen_r.add(x["round_num"])
+                        picked.append(("首长枪", x))
+                        break
+            # 3) Up to 2 CT early-push rounds
+            push_added = 0
+            for x in m_recs:
+                if x["side"] == "CT" and (mid, x["round_num"]) in push_round_map and x["round_num"] not in seen_r:
+                    seen_r.add(x["round_num"])
+                    picked.append(("CT前压", x))
+                    push_added += 1
+                    if push_added >= 2:
+                        break
+            picked.sort(key=lambda pair: int(pair[1]["round_num"]))
+            for tag, x in picked:
+                fk_txt = f"{x['fk_sec']}s首杀" if x.get("fk_sec") is not None else "无早杀"
+                if x["side"] == "T":
+                    mid_p = "中夹" if (x.get("via_mid") and x["team_macro"] != "中路") else ""
+                    bp = f" · 包{x['bomb_site'][0]}" if x.get("bomb_site") else ""
+                    desc = f"{mid_p}{x['team_macro']}{bp} · {fk_txt}"
+                else:
+                    pev = push_round_map.get((mid, x["round_num"]))
+                    p_txt = f" · {pev['sec']}s前压{pev['zone']}" if pev else ""
+                    desc = f"站位 {x.get('lane_shape') or '-'}{p_txt} · {fk_txt}"
+                recent_key_rounds.append({
+                    "demo_id": mid,
+                    "demo_short": mid[:6],
+                    "filename": fn_by_id.get(mid, ""),
+                    "round_num": int(x["round_num"]),
+                    "side": x["side"],
+                    "econ": x["econ"],
+                    "econ_label": ECON_LABELS.get(x["econ"], x["econ"]),
+                    "tag": tag,
+                    "is_win": bool(x["is_win"]),
+                    "fk_sec": x.get("fk_sec"),
+                    "summary": desc,
+                })
+
         stack_size = 1 + sum(1 for t in stack_teammates if t["is_stack"])
         dossier = {
             "ok": True,
@@ -1764,6 +1824,7 @@ class OpponentScoutingEngine:
                 "win_rate_pct": round(100.0 * total_wins / max(1, total_rounds), 1),
             },
             "matches": match_summaries,
+            "recent_key_rounds": recent_key_rounds,
             "stack_teammates": stack_teammates[:6],
             "player_habits": player_habits[:6],
             "predictions": predictions,

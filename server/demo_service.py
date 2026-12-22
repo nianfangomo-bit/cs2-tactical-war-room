@@ -620,9 +620,11 @@ def parse_demo_file(demo_path: str, cache_dir: str, force: bool = False) -> Dict
 
 def scan_local_demos(extra_dirs: Optional[List[str]] = None) -> List[Dict[str, Any]]:
     default_dirs = [
+        r"C:\csgodemocache",
+        r"D:\csgodemocache",
+        r"C:\5EDemocache",
+        r"D:\5EDemocache",
         r"E:\5EDemocache",
-        r"D:\demo总计",
-        r"E:\demo",
         str(Path.home() / "Downloads"),
     ]
     if extra_dirs:

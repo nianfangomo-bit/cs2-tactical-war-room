@@ -319,7 +319,7 @@
       </div>
       <div class="modal-body">
         <div class="local-dir-row">
-          <input type="text" id="customDemoDir" class="input" placeholder="可选：输入自定义 Demo 文件夹路径，例如 D:\demo总计" />
+          <input type="text" id="customDemoDir" class="input" placeholder="可选：输入自定义 Demo 文件夹路径，例如 D:\CS2_Demos" />
           <button class="btn btn-sm btn-primary" id="btnRefreshLocalDemos">扫描</button>
         </div>
         <div class="local-demo-list" id="localDemoList">正在扫描...</div>
@@ -896,6 +896,12 @@
               <img id="scoutCardImg" alt="赛前对手简报图" />
             </div>
 
+            <!-- Recent Matches Key-Rounds Index (1-Click Jump into 2D Radar Replay) -->
+            <div class="status-card" id="scoutKeyRoundsCard">
+              <div class="sc-label">最近场次必看关键回合（手枪局 / 首长枪 / CT 前压 · 点一下直跳 2D 复盘）</div>
+              <div id="scoutKeyRoundsList" class="list-box" style="max-height:190px;"></div>
+            </div>
+
             <!-- Economy-by-Side Direction Stats -->
             <div class="status-card">
               <div class="sc-label">分经济方向基础统计（手枪局重点 · 强起局 · 长枪局）</div>
@@ -1030,7 +1036,7 @@
     </div>
   </div>
 
-  <script src="/radar.js?v=22"></script>
-  <script src="/app.js?v=22"></script>
+  <script src="/radar.js?v=23"></script>
+  <script src="/app.js?v=23"></script>
 </body>
 </html>

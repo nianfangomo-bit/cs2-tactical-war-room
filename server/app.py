@@ -427,6 +427,23 @@ class ScoutHandler(BaseHTTPRequestHandler):
                 self._send_json({"ok": False, "error": str(e)}, status=400)
             return
 
+        if path == "/api/demo/load-cached":
+            try:
+                body = self._read_json_body()
+                demo_id = str(body.get("demo_id") or "").strip()
+                if not demo_id or any(ch not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-" for ch in demo_id):
+                    self._send_json({"ok": False, "error": "无效的 demo_id"}, status=400)
+                    return
+                cache_file = CACHE_DIR / f"{demo_id}.json"
+                if not cache_file.is_file():
+                    self._send_json({"ok": False, "error": "未找到该场次的解析缓存"}, status=404)
+                    return
+                demo = json.loads(cache_file.read_text(encoding="utf-8"))
+                self._send_json({"ok": True, "demo": demo})
+            except Exception as e:
+                self._send_json({"ok": False, "error": str(e)}, status=400)
+            return
+
         if path == "/api/upload-demo":
             try:
                 filename = urllib.parse.unquote(self.headers.get("X-Demo-Filename", "uploaded.dem"))

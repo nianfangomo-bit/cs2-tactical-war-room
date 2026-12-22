@@ -3384,6 +3384,68 @@
         }
       }
 
+      // Render Recent Matches Key-Rounds Index with 1-click jump to 2D Radar Replay
+      const krBox = $('scoutKeyRoundsList');
+      const krAll = d.recent_key_rounds || [];
+      const krSide = krAll.filter((x) => x.side === scoutSide);
+      const krList = krSide.length ? krSide : krAll;
+      if (krBox) {
+        if (!krList.length) {
+          $('scoutKeyRoundsCard')?.classList.add('hidden');
+        } else {
+          $('scoutKeyRoundsCard')?.classList.remove('hidden');
+          krBox.innerHTML = '';
+          for (const kr of krList.slice(0, 10)) {
+            const row = document.createElement('div');
+            row.className = 'review-item';
+            row.innerHTML = `
+              <div class="util-top">
+                <strong style="font-size:12px;">[${kr.demo_short}] R${kr.round_num} · ${kr.side} ${kr.tag}</strong>
+                <span class="occ-pill ${kr.is_win ? 'ok' : ''}">${kr.is_win ? '胜' : '负'}</span>
+              </div>
+              <div class="util-bottom">
+                <span class="kill-meta">${kr.summary}</span>
+                <button class="btn btn-xs btn-primary btn-jump-2d">进 2D 复盘</button>
+              </div>
+            `;
+            const jumpFn = async (ev) => {
+              if (ev) ev.stopPropagation();
+              const btn = row.querySelector('.btn-jump-2d');
+              if (btn) btn.textContent = '载入中...';
+              try {
+                let loaded = state.demos.find((x) => x.demo_id === kr.demo_id);
+                if (!loaded) {
+                  const res = await fetch('/api/demo/load-cached', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ demo_id: kr.demo_id }),
+                  });
+                  const jr = await res.json();
+                  if (!jr.ok || !jr.demo) throw new Error(jr.error || '加载失败');
+                  addLoadedDemo(jr.demo);
+                } else {
+                  state.activeDemoId = loaded.demo_id;
+                  state.selectedDemoIds.add(loaded.demo_id);
+                  renderDemoList();
+                }
+                $('scoutModal').classList.add('hidden');
+                if (window.__setPrimaryNavActive) window.__setPrimaryNavActive('navRadarHome');
+                state.roundListFilter = 'all';
+                if ($('roundFilterSelect')) $('roundFilterSelect').value = 'all';
+                renderRoundList();
+                setViewMode('replay');
+                selectRound(kr.round_num, true);
+              } catch (e) {
+                if (btn) btn.textContent = '加载失败';
+              }
+            };
+            row.querySelector('.btn-jump-2d').addEventListener('click', jumpFn);
+            row.addEventListener('click', jumpFn);
+            krBox.appendChild(row);
+          }
+        }
+      }
+
       // Render economy direction bars for selected side
       const sidePreds = (d.predictions && d.predictions[scoutSide]) || {};
       const predBox = $('scoutPredBars');

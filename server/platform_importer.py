@@ -38,9 +38,7 @@ FIVE_E_DEFAULT_DIRS = (
     r"F:\5EDemocache",
 )
 
-LOCAL_DEFAULT_DIRS = (
-    r"D:\demo总计",
-)
+LOCAL_DEFAULT_DIRS: Tuple[str, ...] = ()
 
 MAP_ALIASES: Dict[str, str] = {
     "mirage": "de_mirage",
