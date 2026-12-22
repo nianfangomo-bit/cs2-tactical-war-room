@@ -1638,3 +1638,479 @@ textarea.cfg-textarea {
   flex-direction: column;
   gap: 2px;
 }
+
+
+/* ==========================================================================
+   CS工具箱-Style Desktop App Shell (Left Icon Rail + Matte Dark HeroUI Theme)
+   ========================================================================== */
+.app-shell {
+  display: flex;
+  height: 100vh;
+  width: 100vw;
+  overflow: hidden;
+}
+
+.app-rail {
+  width: 64px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 12px 0 10px;
+  background: var(--surface);
+  border-right: 1px solid var(--border);
+  z-index: 50;
+  user-select: none;
+}
+
+.rail-logo {
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  background: linear-gradient(135deg, #3b82f6, #1d4ed8);
+  color: #ffffff;
+  font-family: var(--mono);
+  font-size: 13px;
+  font-weight: 800;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  letter-spacing: -0.3px;
+  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.35);
+  margin-bottom: 18px;
+}
+
+.rail-nav {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 0 8px;
+}
+
+.rail-btn {
+  position: relative;
+  width: 48px;
+  height: 46px;
+  border: none;
+  border-radius: 11px;
+  background: transparent;
+  color: var(--muted);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, transform 0.12s ease;
+}
+
+.rail-btn svg {
+  width: 19px;
+  height: 19px;
+  flex-shrink: 0;
+}
+
+.rail-lbl {
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: 0.2px;
+}
+
+.rail-btn:hover {
+  background: rgba(148, 163, 184, 0.14);
+  color: var(--text);
+}
+
+.rail-btn.active {
+  background: rgba(59, 130, 246, 0.16);
+  color: #3b82f6;
+}
+
+.rail-divider {
+  width: 26px;
+  height: 1px;
+  background: var(--border);
+  margin: 4px 0;
+}
+
+.rail-badge {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  font-size: 9.5px;
+  line-height: 15px;
+}
+
+.rail-foot {
+  margin-top: auto;
+  text-align: center;
+  color: var(--muted);
+  line-height: 1.3;
+}
+
+.rail-ver-lbl { font-size: 9.5px; opacity: 0.7; }
+.rail-ver { font-size: 10.5px; font-family: var(--mono); font-weight: 700; opacity: 0.85; }
+
+.app-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.app-main .topbar {
+  height: 54px;
+  flex-shrink: 0;
+}
+
+.app-main .workspace {
+  height: calc(100vh - 54px);
+}
+
+.brand-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.icon-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.icon-btn svg {
+  width: 16px;
+  height: 16px;
+}
+
+.icon-btn:hover {
+  color: var(--text);
+  background: var(--surface-alt);
+  border-color: var(--border-strong);
+}
+
+.icon-btn.active-item {
+  background: rgba(59, 130, 246, 0.16);
+  color: #3b82f6;
+  border-color: rgba(59, 130, 246, 0.45);
+}
+
+body.hud-mode .app-rail {
+  display: none !important;
+}
+
+.autowatch-card {
+  padding: 9px 12px;
+  background: #f0fdf4;
+  border-color: #bbf7d0;
+}
+
+.autowatch-desc {
+  color: #166534;
+}
+
+/* ---------------- Matte Dark Desktop Theme (CS工具箱 / HeroUI Inspired) ---------------- */
+body.theme-dark {
+  --bg: #121316;
+  --surface: #181a1f;
+  --surface-alt: #20232a;
+  --border: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.15);
+  --text: #f3f4f6;
+  --muted: #9ca3af;
+  --primary: #3b82f6;
+  --primary-hover: #2563eb;
+  --accent: #f97316;
+  --ct: #60a5fa;
+  --ct-bg: rgba(59, 130, 246, 0.14);
+  --t: #fbbf24;
+  --t-bg: rgba(245, 158, 11, 0.14);
+  --gold: #fbbf24;
+  --shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+
+body.theme-dark ::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+body.theme-dark .app-rail {
+  background: #14161a;
+  border-right-color: rgba(255, 255, 255, 0.07);
+}
+
+body.theme-dark .rail-btn.active {
+  background: #252831;
+  color: #f3f4f6;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+
+body.theme-dark .topbar {
+  background: #14161a;
+  border-bottom-color: rgba(255, 255, 255, 0.07);
+  box-shadow: none;
+}
+
+body.theme-dark .scoreboard-pill {
+  background: #1e2027;
+  border-color: rgba(255, 255, 255, 0.09);
+}
+
+body.theme-dark .sb-ct .sb-tag {
+  border-color: rgba(96, 165, 250, 0.35);
+}
+
+body.theme-dark .sb-t .sb-tag {
+  border-color: rgba(251, 191, 36, 0.35);
+}
+
+body.theme-dark .card,
+body.theme-dark .radar-toolbar,
+body.theme-dark .modal,
+body.theme-dark .popover-menu {
+  background: #1b1d22;
+  border-color: rgba(255, 255, 255, 0.08);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.32);
+}
+
+body.theme-dark .modal-head {
+  border-bottom-color: rgba(255, 255, 255, 0.08);
+}
+
+body.theme-dark .modal-backdrop {
+  background: rgba(6, 8, 12, 0.72);
+  backdrop-filter: blur(6px);
+}
+
+body.theme-dark .segmented,
+body.theme-dark .speed-group,
+body.theme-dark .tab-bar {
+  background: #131519;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+body.theme-dark .seg-btn,
+body.theme-dark .speed-btn,
+body.theme-dark .tab-btn {
+  color: #9ca3af;
+}
+
+body.theme-dark .seg-btn:hover,
+body.theme-dark .speed-btn:hover,
+body.theme-dark .tab-btn:hover {
+  color: #f3f4f6;
+}
+
+body.theme-dark .seg-btn.active,
+body.theme-dark .speed-btn.active,
+body.theme-dark .tab-btn.active {
+  background: #272a33;
+  color: #ffffff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+}
+
+body.theme-dark .btn-glass,
+body.theme-dark .btn-outline,
+body.theme-dark .icon-btn,
+body.theme-dark .select-sm,
+body.theme-dark .input,
+body.theme-dark .input-inline,
+body.theme-dark .cfg-textarea {
+  background: #22252c;
+  color: #e5e7eb;
+  border-color: rgba(255, 255, 255, 0.1);
+}
+
+body.theme-dark .btn-glass:hover,
+body.theme-dark .btn-outline:hover,
+body.theme-dark .icon-btn:hover {
+  background: #2a2e37;
+  border-color: rgba(255, 255, 255, 0.18);
+  color: #ffffff;
+}
+
+body.theme-dark .popover-item:hover {
+  background: #272a33;
+}
+
+body.theme-dark .popover-item.active-item {
+  background: rgba(59, 130, 246, 0.18);
+  color: #60a5fa;
+}
+
+body.theme-dark .dropzone {
+  background: #15171c;
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+body.theme-dark .dropzone:hover,
+body.theme-dark .dropzone.dragover {
+  border-color: #3b82f6;
+  background: rgba(59, 130, 246, 0.1);
+}
+
+body.theme-dark .demo-item,
+body.theme-dark .round-item,
+body.theme-dark .kill-item,
+body.theme-dark .util-item,
+body.theme-dark .review-item,
+body.theme-dark .dojo-lib-item,
+body.theme-dark .status-card,
+body.theme-dark .scout-pred-row,
+body.theme-dark .scout-playbook-item,
+body.theme-dark .scout-timing-box,
+body.theme-dark .scout-match-chip,
+body.theme-dark .cam-metric-cell,
+body.theme-dark .tel-box,
+body.theme-dark .rec-clip-row,
+body.theme-dark .clone-role-card,
+body.theme-dark .local-demo-item {
+  background: #20232a;
+  border-color: rgba(255, 255, 255, 0.08);
+  color: #e5e7eb;
+}
+
+body.theme-dark .demo-item:hover,
+body.theme-dark .round-item:hover,
+body.theme-dark .kill-item:hover,
+body.theme-dark .util-item:hover,
+body.theme-dark .review-item:hover,
+body.theme-dark .dojo-lib-item:hover,
+body.theme-dark .local-demo-item:hover {
+  background: #272b34;
+  border-color: rgba(255, 255, 255, 0.16);
+}
+
+body.theme-dark .demo-item.active,
+body.theme-dark .round-item.active,
+body.theme-dark .review-item.active,
+body.theme-dark .dojo-lib-item.active {
+  background: rgba(59, 130, 246, 0.16);
+  border-color: rgba(96, 165, 250, 0.55);
+}
+
+body.theme-dark .player-card {
+  background: #20232a;
+  border-color: rgba(255, 255, 255, 0.08);
+}
+
+body.theme-dark .player-card.team-ct {
+  background: linear-gradient(90deg, rgba(59, 130, 246, 0.12), #20232a 55%);
+  border-color: rgba(96, 165, 250, 0.22);
+}
+
+body.theme-dark .player-card.team-t {
+  background: linear-gradient(90deg, rgba(245, 158, 11, 0.12), #20232a 55%);
+  border-color: rgba(251, 191, 36, 0.22);
+}
+
+body.theme-dark .player-card.focused {
+  border-color: #fbbf24;
+  box-shadow: 0 0 0 1px rgba(251, 191, 36, 0.4);
+}
+
+body.theme-dark .timeline-dock {
+  background: rgba(24, 26, 31, 0.94);
+  border-color: rgba(255, 255, 255, 0.1);
+}
+
+body.theme-dark .round-grid-card {
+  background: #1b1d22;
+  border-color: rgba(255, 255, 255, 0.09);
+}
+
+body.theme-dark .count-chip,
+body.theme-dark .folder-demo-head,
+body.theme-dark code {
+  background: #272b34;
+  color: #e5e7eb;
+}
+
+body.theme-dark .econ-pill.pistol {
+  background: rgba(245, 158, 11, 0.2);
+  color: #fbbf24;
+}
+
+body.theme-dark .occ-pill {
+  background: #2a2e37;
+  color: #cbd5e1;
+}
+
+body.theme-dark .occ-pill.ok {
+  background: rgba(34, 197, 94, 0.18);
+  color: #4ade80;
+}
+
+body.theme-dark .occ-pill.warn {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fbbf24;
+}
+
+body.theme-dark .occ-pill.bad {
+  background: rgba(244, 63, 94, 0.2);
+  color: #fb7185;
+}
+
+body.theme-dark .habit-tag {
+  background: rgba(139, 92, 246, 0.22);
+  color: #c4b5fd;
+}
+
+body.theme-dark .style-tag {
+  background: rgba(59, 130, 246, 0.2);
+  color: #93c5fd;
+}
+
+body.theme-dark .style-tag.jump {
+  background: rgba(245, 158, 11, 0.2);
+  color: #fbbf24;
+}
+
+body.theme-dark .style-tag.run {
+  background: rgba(168, 85, 247, 0.22);
+  color: #d8b4fe;
+}
+
+body.theme-dark .scout-bar-track,
+body.theme-dark .dojo-progress-track {
+  background: #14161a;
+}
+
+body.theme-dark .autowatch-card {
+  background: rgba(22, 163, 74, 0.12);
+  border-color: rgba(74, 222, 128, 0.28);
+}
+
+body.theme-dark .autowatch-desc {
+  color: #86efac;
+}
+
+body.theme-dark .hotkey-strip {
+  background: #15171c;
+  border-color: rgba(255, 255, 255, 0.08);
+}
+
+body.theme-dark .role-badge.ct {
+  background: rgba(59, 130, 246, 0.2);
+  color: #93c5fd;
+}
+
+body.theme-dark .role-badge.t {
+  background: rgba(245, 158, 11, 0.2);
+  color: #fbbf24;
+}

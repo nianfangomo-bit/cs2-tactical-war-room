@@ -1598,13 +1598,32 @@
       document.body.classList.toggle('focus-canvas', next);
       const btn = $('btnFocusCanvas');
       if (btn) {
-        const labelSpan = btn.querySelector('span');
-        if (labelSpan) labelSpan.textContent = next ? '退出专注大屏' : '专注大屏';
-        else btn.textContent = next ? '恢复侧栏' : '专注大屏';
         btn.classList.toggle('active-item', next);
+        btn.title = next ? '退出专注大屏（快捷键 F）' : '专注大屏（快捷键 F）';
       }
     };
     $('btnFocusCanvas').addEventListener('click', () => toggleFocusCanvas());
+
+    // Dark / Light Desktop Theme Toggle (default: sleek matte dark matching CS工具箱)
+    const applyTheme = (dark) => {
+      document.body.classList.toggle('theme-dark', dark);
+      const tbtn = $('btnThemeToggle');
+      if (tbtn) {
+        tbtn.title = dark ? '切换为浅色主题' : '切换为深色桌面主题';
+        tbtn.innerHTML = dark
+          ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>'
+          : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
+      }
+    };
+    const savedTheme = localStorage.getItem('cs2_warroom_theme');
+    applyTheme(savedTheme !== 'light');
+    if ($('btnThemeToggle')) {
+      $('btnThemeToggle').addEventListener('click', () => {
+        const nextDark = !document.body.classList.contains('theme-dark');
+        localStorage.setItem('cs2_warroom_theme', nextDark ? 'dark' : 'light');
+        applyTheme(nextDark);
+      });
+    }
 
     // Pure Mini-Map HUD Mode (for Picture-in-Picture / OBS)
     const setHudMode = (on) => {
@@ -3961,9 +3980,8 @@
       document.body.classList.add('focus-canvas');
       const fBtn = $('btnFocusCanvas');
       if (fBtn) {
-        const sp = fBtn.querySelector('span');
-        if (sp) sp.textContent = '退出专注大屏';
         fBtn.classList.add('active-item');
+        fBtn.title = '退出专注大屏（快捷键 F）';
       }
     }
     const initTab = params.get('tab');
