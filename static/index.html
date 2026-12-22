@@ -3,15 +3,23 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>CS2 TACTICAL WAR ROOM · 手枪局与路线复盘台</title>
-  <link rel="stylesheet" href="/styles.css?v=18" />
+  <title>CS2 TACTICAL WAR ROOM · 战术复盘与赛前侦察台</title>
+  <link rel="stylesheet" href="/styles.css?v=21" />
 </head>
 <body>
-  <!-- Top Broadcast Command Bar -->
+  <!-- Top Broadcast Command Bar (Streamlined: 3 P0 Workspaces + Scoreboard + 3 Compact Controls) -->
   <header class="topbar">
-    <div class="brand">
-      <div class="brand-badge">CS2</div>
-      <div class="brand-title">战术复盘台</div>
+    <div class="topbar-left">
+      <div class="brand">
+        <div class="brand-badge">CS2</div>
+        <div class="brand-title">战术复盘台</div>
+      </div>
+
+      <nav class="primary-nav" id="primaryNav" aria-label="核心工作区">
+        <button class="nav-pill active" id="navRadarHome" title="返回 2D 战术雷达与路线分析主舞台">雷达分析</button>
+        <button class="nav-pill" id="btnOpenScoutModal" title="多平台自动监听导入 + 手枪局/首杀 Timing/数学习惯侦察与双面简报图">赛前侦察</button>
+        <button class="nav-pill" id="btnOpenCloneModal" title="手枪局与默认战术 5 人独立第一视角录制与分文件夹视频库">1P 战术库</button>
+      </nav>
     </div>
 
     <!-- Center Broadcast Scoreboard -->
@@ -36,39 +44,64 @@
       </div>
     </div>
 
-    <!-- Right: CS2 Sync Switcher -->
+    <!-- Right: Compact Secondary Controls (Dojo + CS2 Sync Popover + More Tools Popover) -->
     <div class="sync-bar">
-      <div class="segmented" id="syncModeGroup">
-        <button class="seg-btn active" data-mode="off" title="纯网页 2D 复盘，不与 CS2 交互">纯 2D</button>
-        <button class="seg-btn" data-mode="web_to_cs" title="网页控制 CS2 跳帧、切视角、慢放">控 CS2</button>
-        <button class="seg-btn" data-mode="cs_to_web" title="网页跟随 CS2 当前观战选手与回合">跟 CS2</button>
-        <button class="seg-btn" data-mode="both" title="网页与 CS2 客户端双向实时联动">双向</button>
-      </div>
-      <button class="btn btn-glass btn-sm" id="btnFocusCanvas" title="快捷键 F：收起/展开侧栏">
-        大屏
-      </button>
-      <button class="btn btn-glass btn-sm" id="btnHudMode" title="隐藏全部 UI，仅保留 2D 小地图">
-        小地图
-      </button>
-      <button class="btn btn-primary btn-sm" id="btnOpenScoutModal" title="多平台 Demo 导入 + 多场同图对手侦察预测与队友简报图">
-        赛前侦察
-      </button>
-      <button class="btn btn-accent btn-sm" id="btnOpenCloneModal" title="战术视频库（按 Demo/战术分文件夹单人学习）与 5 人分工录制">
-        战术库
-      </button>
-      <button class="btn btn-glass btn-sm" id="btnOpenReviewModal" title="人工审核第三人称道具片段并切换避墙机位">
-        审核 <span class="nav-badge hidden" id="reviewPendingBadge">0</span>
-      </button>
-      <button class="btn btn-glass btn-sm" id="btnOpenDojoModal" title="个人道具积累库与 CS2 互动练习控制台">
+      <button class="btn btn-glass btn-sm" id="btnOpenDojoModal" title="个人道具积累库与游戏内免切屏互动练习控制台">
         练习台
       </button>
-      <button class="btn btn-glass btn-sm" id="btnCfgMgr" title="备份/恢复游戏原生 CFG，管理录制专用 CFG">
-        CFG
-      </button>
-      <button class="btn btn-glass btn-sm" id="btnCs2Setup">
-        <span class="status-dot" id="cs2StatusDot"></span>
-        CS2
-      </button>
+
+      <!-- CS2 Sync Compact Pill + Popover -->
+      <div class="popover-wrap" id="syncPopoverWrap">
+        <button class="btn btn-glass btn-sm" id="btnSyncPopover" title="切换纯 2D / 控 CS2 / 跟 CS2 / 双向同步与端口设置">
+          <span class="status-dot" id="cs2StatusDot"></span>
+          <span id="syncModeLabel">纯 2D</span>
+          <span class="caret">▾</span>
+        </button>
+        <div class="popover-menu hidden" id="syncPopover">
+          <div class="popover-title">CS2 客户端同步模式</div>
+          <div class="segmented popover-seg" id="syncModeGroup">
+            <button class="seg-btn active" data-mode="off" title="纯网页 2D 复盘，不与 CS2 交互">纯 2D</button>
+            <button class="seg-btn" data-mode="web_to_cs" title="网页控制 CS2 跳帧、切视角、慢放">控 CS2</button>
+            <button class="seg-btn" data-mode="cs_to_web" title="网页跟随 CS2 当前观战选手与回合">跟 CS2</button>
+            <button class="seg-btn" data-mode="both" title="网页与 CS2 客户端双向实时联动">双向</button>
+          </div>
+          <div class="popover-divider"></div>
+          <button class="popover-item" id="btnCs2Setup">
+            <span>CS2 连接与端口配置</span>
+            <span class="popover-hint">netcon / GSI</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- More Display & Maintenance Tools Popover -->
+      <div class="popover-wrap" id="morePopoverWrap">
+        <button class="btn btn-glass btn-sm" id="btnMorePopover" title="大屏、小地图 HUD、3P 审核队列与 CFG 备份">
+          更多
+          <span class="nav-dot hidden" id="morePendingDot"></span>
+          <span class="caret">▾</span>
+        </button>
+        <div class="popover-menu popover-menu-sm hidden" id="morePopover">
+          <div class="popover-title">视图模式</div>
+          <button class="popover-item" id="btnFocusCanvas" title="快捷键 F：收起/展开侧栏">
+            <span>专注大屏</span>
+            <span class="popover-hint">快捷键 F</span>
+          </button>
+          <button class="popover-item" id="btnHudMode" title="隐藏全部 UI，仅保留纯净 2D 小地图">
+            <span>纯净小地图 HUD</span>
+            <span class="popover-hint">OBS / 叠层</span>
+          </button>
+          <div class="popover-divider"></div>
+          <div class="popover-title">进阶工具</div>
+          <button class="popover-item" id="btnOpenReviewModal" title="人工审核第三人称避墙道具片段并切换机位">
+            <span>3P 避墙审核队列</span>
+            <span class="nav-badge hidden" id="reviewPendingBadge">0</span>
+          </button>
+          <button class="popover-item" id="btnCfgMgr" title="备份/恢复游戏原生 CFG，管理录制专用 CFG">
+            <span>原生 CFG 备份与管理</span>
+            <span class="popover-hint">安全恢复</span>
+          </button>
+        </div>
+      </div>
     </div>
   </header>
 
@@ -79,7 +112,10 @@
       <section class="card card-compact">
         <div class="card-head">
           <h3>导入 Demo</h3>
-          <button class="btn btn-xs btn-primary" id="btnScanLocal">本机快选</button>
+          <div style="display:flex;gap:4px;">
+            <button class="btn btn-xs btn-primary" id="btnScanLocal" title="快速扫描本机已保存的 Demo 文件">本机</button>
+            <button class="btn btn-xs btn-glass" id="btnQuickPlatImport" title="打开完美/5E/官匹自动监听与多平台导入中心">平台监听</button>
+          </div>
         </div>
         <div class="dropzone" id="dropzone">
           <input type="file" id="fileInput" accept=".dem" multiple hidden />
@@ -134,6 +170,7 @@
             <option value="upper">仅上层</option>
             <option value="lower">仅下层</option>
           </select>
+          <button class="btn btn-xs btn-accent" id="btnQuickRecordRound1P" title="直接录下当前回合 5 人独立第一视角（手枪局/默认复刻）并归档进战术库">录本回合 5人1P</button>
         </div>
 
         <div class="toolbar-opts hidden" id="routeOpts">
@@ -240,8 +277,8 @@
 
         <div id="tabUtils" class="hidden" style="display:flex;flex-direction:column;min-height:0;flex:1;">
           <div class="util-export-bar">
-            <button class="btn btn-xs btn-primary" id="btnOpenCfgModal">跑图 CFG</button>
-            <button class="btn btn-xs btn-accent" id="btnOpenRecordModal">批量录屏</button>
+            <button class="btn btn-xs btn-primary" id="btnOpenRecordModal">批量录屏</button>
+            <button class="btn btn-xs btn-glass" id="btnOpenCfgModal">跑图 CFG</button>
           </div>
           <div class="list-box flex-grow" id="utilList">
             <div class="empty-tip">暂无道具</div>
@@ -971,7 +1008,7 @@
     </div>
   </div>
 
-  <script src="/radar.js?v=20"></script>
-  <script src="/app.js?v=20"></script>
+  <script src="/radar.js?v=21"></script>
+  <script src="/app.js?v=21"></script>
 </body>
 </html>

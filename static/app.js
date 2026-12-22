@@ -90,6 +90,10 @@
     document.querySelectorAll('#syncModeGroup .seg-btn').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.mode === state.syncMode);
     });
+    const modeLabels = { off: '纯 2D', web_to_cs: '控 CS2', cs_to_web: '跟 CS2', both: '双向' };
+    if ($('syncModeLabel')) {
+      $('syncModeLabel').textContent = modeLabels[state.syncMode] || '纯 2D';
+    }
 
     const dot = $('cs2StatusDot');
     dot.classList.remove('ok', 'warn');
@@ -1537,13 +1541,68 @@
     $('btnCs2Pause').addEventListener('click', () => cs2Control({ action: 'pause', force: true }));
     $('btnCs2Resume').addEventListener('click', () => cs2Control({ action: 'resume', force: true }));
 
+    // Streamlined Topbar Popovers & Primary Nav Active State
+    const closeAllPopovers = () => {
+      if ($('syncPopover')) $('syncPopover').classList.add('hidden');
+      if ($('morePopover')) $('morePopover').classList.add('hidden');
+    };
+    const setPrimaryNavActive = (activeId) => {
+      document.querySelectorAll('#primaryNav .nav-pill').forEach((b) => {
+        b.classList.toggle('active', b.id === activeId);
+      });
+    };
+    window.__setPrimaryNavActive = setPrimaryNavActive;
+
+    if ($('btnSyncPopover')) {
+      $('btnSyncPopover').addEventListener('click', (e) => {
+        e.stopPropagation();
+        const wasHidden = $('syncPopover').classList.contains('hidden');
+        closeAllPopovers();
+        if (wasHidden) $('syncPopover').classList.remove('hidden');
+      });
+    }
+    if ($('btnMorePopover')) {
+      $('btnMorePopover').addEventListener('click', (e) => {
+        e.stopPropagation();
+        const wasHidden = $('morePopover').classList.contains('hidden');
+        closeAllPopovers();
+        if (wasHidden) $('morePopover').classList.remove('hidden');
+      });
+    }
+    document.addEventListener('click', (e) => {
+      if (!e.target.closest('.popover-wrap')) closeAllPopovers();
+    });
+    ['btnCs2Setup', 'btnFocusCanvas', 'btnHudMode', 'btnOpenReviewModal', 'btnCfgMgr'].forEach((id) => {
+      if ($(id)) $(id).addEventListener('click', closeAllPopovers);
+    });
+    if ($('navRadarHome')) {
+      $('navRadarHome').addEventListener('click', () => {
+        closeAllPopovers();
+        ['scoutModal', 'cloneModal', 'dojoModal', 'reviewModal', 'cfgMgrModal', 'cs2Modal', 'recordModal', 'cfgModal', 'localDemoModal'].forEach((mid) => {
+          if ($(mid)) $(mid).classList.add('hidden');
+        });
+        setPrimaryNavActive('navRadarHome');
+      });
+    }
+    if ($('btnQuickPlatImport')) {
+      $('btnQuickPlatImport').addEventListener('click', () => {
+        $('scoutModal').classList.remove('hidden');
+        setPrimaryNavActive('btnOpenScoutModal');
+        document.querySelector('#scoutMainTabs [data-stab="import"]')?.click();
+      });
+    }
+
     // Focus Canvas Mode (smoothly hide/show sidebars so radar/grid zooms to full width)
     const toggleFocusCanvas = (forceVal) => {
       const next = typeof forceVal === 'boolean' ? forceVal : !document.body.classList.contains('focus-canvas');
       document.body.classList.toggle('focus-canvas', next);
-      $('btnFocusCanvas').textContent = next ? '恢复' : '大屏';
-      $('btnFocusCanvas').classList.toggle('btn-primary', next);
-      $('btnFocusCanvas').classList.toggle('btn-glass', !next);
+      const btn = $('btnFocusCanvas');
+      if (btn) {
+        const labelSpan = btn.querySelector('span');
+        if (labelSpan) labelSpan.textContent = next ? '退出专注大屏' : '专注大屏';
+        else btn.textContent = next ? '恢复侧栏' : '专注大屏';
+        btn.classList.toggle('active-item', next);
+      }
     };
     $('btnFocusCanvas').addEventListener('click', () => toggleFocusCanvas());
 
@@ -1993,6 +2052,7 @@
         const cnt = data.pending_count || 0;
         badge.textContent = cnt;
         badge.classList.toggle('hidden', cnt <= 0);
+        if ($('morePendingDot')) $('morePendingDot').classList.toggle('hidden', cnt <= 0);
       } catch (e) {}
     };
     window.__refreshReviewBadge = refreshReviewBadge;
@@ -3061,10 +3121,24 @@
 
     $('btnOpenCloneModal').addEventListener('click', () => {
       $('cloneModal').classList.remove('hidden');
+      if (window.__setPrimaryNavActive) window.__setPrimaryNavActive('btnOpenCloneModal');
       const curR = getActiveRound();
       if (curR) cloneSelectedRound = curR.round;
       setCloneMainTab('library');
     });
+    if ($('btnQuickRecordRound1P')) {
+      $('btnQuickRecordRound1P').addEventListener('click', () => {
+        $('cloneModal').classList.remove('hidden');
+        if (window.__setPrimaryNavActive) window.__setPrimaryNavActive('btnOpenCloneModal');
+        const curR = getActiveRound();
+        if (curR) {
+          cloneSelectedRound = curR.round;
+          setCloneMainTab('record');
+        } else {
+          setCloneMainTab('library');
+        }
+      });
+    }
     $('btnGoCloneLibrary').addEventListener('click', () => setCloneMainTab('library'));
     $('btnLocateCurrentPov').addEventListener('click', async () => {
       const targetP = currentSelectedPovPath || lastCloneOutputDir;
@@ -3087,6 +3161,7 @@
     });
     $('btnCloseCloneModal').addEventListener('click', () => {
       $('cloneModal').classList.add('hidden');
+      if (window.__setPrimaryNavActive) window.__setPrimaryNavActive('navRadarHome');
       const vid = $('clonePreviewVideo');
       if (vid) vid.pause();
     });
@@ -3524,9 +3599,13 @@
 
     $('btnOpenScoutModal').addEventListener('click', () => {
       $('scoutModal').classList.remove('hidden');
+      if (window.__setPrimaryNavActive) window.__setPrimaryNavActive('btnOpenScoutModal');
       setScoutMainTab('dossier');
     });
-    $('btnCloseScoutModal').addEventListener('click', () => $('scoutModal').classList.add('hidden'));
+    $('btnCloseScoutModal').addEventListener('click', () => {
+      $('scoutModal').classList.add('hidden');
+      if (window.__setPrimaryNavActive) window.__setPrimaryNavActive('navRadarHome');
+    });
     $('btnRefreshScoutPool').addEventListener('click', refreshScoutPool);
     $('scoutMapFilter').addEventListener('change', () => {
       renderScoutPlayerList();
@@ -3880,9 +3959,12 @@
     }
     if (params.get('focus') === '1') {
       document.body.classList.add('focus-canvas');
-      $('btnFocusCanvas').textContent = '恢复侧栏';
-      $('btnFocusCanvas').classList.add('btn-primary');
-      $('btnFocusCanvas').classList.remove('btn-glass');
+      const fBtn = $('btnFocusCanvas');
+      if (fBtn) {
+        const sp = fBtn.querySelector('span');
+        if (sp) sp.textContent = '退出专注大屏';
+        fBtn.classList.add('active-item');
+      }
     }
     const initTab = params.get('tab');
     if (initTab === 'utils') {

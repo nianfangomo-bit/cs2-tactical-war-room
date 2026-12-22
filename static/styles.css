@@ -64,9 +64,9 @@ body.hud-mode #btnExitHud {
   display: inline-flex !important;
 }
 
-/* Top Broadcast Bar (Clean Light Theme) */
+/* Top Broadcast Bar (Streamlined Studio Light Theme) */
 .topbar {
-  height: 60px;
+  height: 56px;
   padding: 0 16px;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
@@ -74,7 +74,149 @@ body.hud-mode #btnExitHud {
   grid-template-columns: 1fr auto 1fr;
   align-items: center;
   gap: 12px;
-  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.03);
+  box-shadow: 0 2px 12px rgba(15, 23, 42, 0.035);
+  position: relative;
+  z-index: 40;
+}
+
+.topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+
+.primary-nav {
+  display: inline-flex;
+  align-items: center;
+  background: #f1f5f9;
+  padding: 3px;
+  border-radius: 10px;
+  gap: 2px;
+  border: 1px solid #e2e8f0;
+}
+
+.nav-pill {
+  border: none;
+  background: transparent;
+  color: #475569;
+  padding: 5px 12px;
+  border-radius: 7px;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.15s ease;
+}
+
+.nav-pill:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.65);
+}
+
+.nav-pill.active {
+  background: #ffffff;
+  color: var(--primary);
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.09);
+}
+
+/* Compact Popover Menus for Secondary Controls */
+.popover-wrap {
+  position: relative;
+}
+
+.caret {
+  font-size: 10px;
+  opacity: 0.65;
+  margin-left: 1px;
+}
+
+.nav-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  display: inline-block;
+}
+
+.popover-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  min-width: 248px;
+  background: #ffffff;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  padding: 8px;
+  box-shadow: 0 14px 36px rgba(15, 23, 42, 0.14);
+  z-index: 120;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  animation: modalPop 0.14s ease forwards;
+}
+
+.popover-menu-sm {
+  min-width: 218px;
+}
+
+.popover-title {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--muted);
+  padding: 2px 6px 4px;
+}
+
+.popover-seg {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+}
+
+.popover-seg .seg-btn {
+  padding: 5px 4px;
+  text-align: center;
+  font-size: 11.5px;
+}
+
+.popover-divider {
+  height: 1px;
+  background: var(--border);
+  margin: 4px 2px;
+}
+
+.popover-item {
+  border: none;
+  background: transparent;
+  color: var(--text);
+  padding: 7px 9px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  text-align: left;
+  transition: background 0.12s ease;
+}
+
+.popover-item:hover {
+  background: #f1f5f9;
+}
+
+.popover-item.active-item {
+  background: #eff6ff;
+  color: var(--primary);
+}
+
+.popover-hint {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+  font-family: var(--mono);
 }
 
 .brand {
@@ -284,10 +426,10 @@ body.hud-mode #btnExitHud {
 
 /* Workspace with smooth collapsible sidebars & canvas zoom transition */
 .workspace {
-  height: calc(100vh - 60px);
+  height: calc(100vh - 56px);
   display: flex;
-  gap: 12px;
-  padding: 12px;
+  gap: 11px;
+  padding: 11px;
   overflow: hidden;
   transition: gap 0.36s cubic-bezier(0.22, 1, 0.36, 1), padding 0.36s cubic-bezier(0.22, 1, 0.36, 1);
 }
@@ -306,8 +448,8 @@ body.hud-mode #btnExitHud {
   overflow: hidden;
 }
 
-.left-panel { width: 268px; }
-.right-panel { width: 312px; }
+.left-panel { width: 256px; }
+.right-panel { width: 302px; }
 
 .center-stage {
   flex: 1;
