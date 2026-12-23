@@ -1,7 +1,13 @@
 # CS2 战术复盘台（CS2 Tactical War Room）
 
+**简体中文** | [English](README_EN.md)
+
 > **本地优先、纯统计无 AI 幻觉** 的 CS2 桌面风战术复盘与赛前侦察工作台。
 > 集 **2D 战术雷达回放**、**经济局路线与宫格对比**、**CS2 客户端按需双向同步**、**赛前对手侦察与关键回合直跳 2D**、**手枪局 5 人独立第一视角视频库** 及 **游戏内免切屏道具练习台** 于一体。
+
+🎥 **43 秒演示视频（YouTube）**：https://youtu.be/7F8omboyu-U
+
+![2D 战术雷达实时动态预览](docs/screenshots/demo_preview.gif)
 
 ---
 
@@ -50,10 +56,10 @@
    git clone https://github.com/nianfangomo-bit/cs2-tactical-war-room.git
    cd cs2-tactical-war-room
    ```
-3. *(可选，仅录屏功能需要)* 安装 **FFmpeg** 并加入系统 `PATH`（命令行输入 `ffmpeg -version` 有输出即可）。
+3. **FFmpeg 已内置零配置**：`requirements.txt` 已包含 `imageio-ffmpeg`，首次安装依赖后自动具备 `.mp4` 录屏能力，无需手动配置环境变量。
 
 ### 第 2 步：一键启动工作台
-- **方式 A（推荐）**：直接双击根目录的 **`启动工作台.bat`**，脚本会自动检测 Python 与依赖包（首次运行自动 `pip install -r requirements.txt`），随后自动打开浏览器 `http://127.0.0.1:18765`。
+- **方式 A（推荐）**：直接双击根目录的 **`启动工作台.bat`**（英文系统可双击 **`start_warroom.bat`**），脚本会自动检测 Python 与依赖包（首次运行自动 `pip install -r requirements.txt`），随后自动打开浏览器 `http://127.0.0.1:18765`（支持右上角 **`EN / 中`** 一键切换中英文界面）。
 - **方式 B（命令行）**：
   ```powershell
   pip install -r requirements.txt

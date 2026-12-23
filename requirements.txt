@@ -1,3 +1,4 @@
 demoparser2>=0.34.0
 pandas>=2.0.0
 Pillow>=10.0.0
+imageio-ffmpeg>=0.5.1

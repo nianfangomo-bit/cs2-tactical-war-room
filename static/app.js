@@ -90,9 +90,12 @@
     document.querySelectorAll('#syncModeGroup .seg-btn').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.mode === state.syncMode);
     });
-    const modeLabels = { off: '纯 2D', web_to_cs: '控 CS2', cs_to_web: '跟 CS2', both: '双向' };
+    const isEn = window.__uiLang === 'en';
+    const modeLabels = isEn
+      ? { off: '2D Only', web_to_cs: 'Ctrl CS2', cs_to_web: 'Follow CS2', both: 'Two-Way' }
+      : { off: '纯 2D', web_to_cs: '控 CS2', cs_to_web: '跟 CS2', both: '双向' };
     if ($('syncModeLabel')) {
-      $('syncModeLabel').textContent = modeLabels[state.syncMode] || '纯 2D';
+      $('syncModeLabel').textContent = modeLabels[state.syncMode] || (isEn ? '2D Only' : '纯 2D');
     }
 
     const dot = $('cs2StatusDot');
@@ -690,7 +693,8 @@
   }
 
   function updatePlayBtn() {
-    $('btnPlayPause').textContent = state.playing ? '⏸ 暂停' : '▶ 播放';
+    const isEn = window.__uiLang === 'en';
+    $('btnPlayPause').textContent = state.playing ? (isEn ? '⏸ Pause' : '⏸ 暂停') : (isEn ? '▶ Play' : '▶ 播放');
   }
 
   function updateSpeedBtns() {
@@ -1622,6 +1626,137 @@
         const nextDark = !document.body.classList.contains('theme-dark');
         localStorage.setItem('cs2_warroom_theme', nextDark ? 'dark' : 'light');
         applyTheme(nextDark);
+      });
+    }
+
+    // Bilingual UI Toggle (中文 / English) + ?lang=en URL support
+    const I18N_MAP = {
+      // [selector, zh, en]
+      '.brand-title': ['CS2 战术复盘台', 'CS2 Tactical War Room'],
+      '.brand-sub': ['本地优先 · 雷达分析与赛前侦察', 'Local-First · 2D Radar & Scouting'],
+      '#navRadarHome .rail-lbl': ['雷达', 'Radar'],
+      '#btnOpenScoutModal .rail-lbl': ['侦察', 'Scout'],
+      '#btnOpenCloneModal .rail-lbl': ['战术库', '1P Lib'],
+      '#btnOpenDojoModal .rail-lbl': ['练习台', 'Trainer'],
+      '#btnOpenReviewModal .rail-lbl': ['审核', 'Review'],
+      '#btnCfgMgr .rail-lbl': ['配置', 'CFG'],
+      '.rail-ver-lbl': ['版本', 'VER'],
+      '#syncPopover .popover-title': ['CS2 客户端同步模式', 'CS2 Client Sync Mode'],
+      '#syncModeGroup [data-mode="off"]': ['纯 2D', '2D Only'],
+      '#syncModeGroup [data-mode="web_to_cs"]': ['控 CS2', 'Ctrl CS2'],
+      '#syncModeGroup [data-mode="cs_to_web"]': ['跟 CS2', 'Follow'],
+      '#syncModeGroup [data-mode="both"]': ['双向', 'Two-Way'],
+      '#btnCs2Setup span:first-child': ['CS2 连接与端口配置', 'CS2 Connection Setup'],
+      '.left-panel .card:nth-child(1) h3': ['导入 Demo', 'Import Demo'],
+      '#btnScanLocal': ['本机', 'Local'],
+      '#btnQuickPlatImport': ['平台监听', 'Auto-Watch'],
+      '.drop-title': ['拖入或选择 .dem 文件', 'Drop or select .dem files'],
+      '.left-panel .card:nth-child(3) h3': ['回合', 'Rounds'],
+      '#viewModeGroup [data-view="replay"]': ['2D 战术回放', '2D Replay'],
+      '#viewModeGroup [data-view="routes"]': ['路线叠加', 'Routes'],
+      '#viewModeGroup [data-view="grid"]': ['多回合宫格对比', 'Multi-Round Grid'],
+      '#btnQuickRecordRound1P': ['录本回合 5人1P', 'Record 5-POV'],
+      '#btnRoutePlay': ['▶ 同步起跑', '▶ Sync Play'],
+      '#btnBack3s': ['↺ -3s', '↺ -3s'],
+      '#btnResetStart': ['开局', 'Start'],
+      '#btnPushToCs2': ['同步到 CS2', 'Sync CS2'],
+      '.right-panel .card:nth-child(1) h3': ['选手', 'Players'],
+      '#btnClearFocus': ['重置', 'Reset'],
+      '#rightBottomTabs [data-tab="kills"]': ['交火切片', 'Duels'],
+      '#rightBottomTabs [data-tab="utils"]': ['道具复盘', 'Utility'],
+      '#btnOpenRecordModal': ['批量录屏', 'Batch Record'],
+      '#btnOpenCfgModal': ['跑图 CFG', 'Practice CFG'],
+      '#scoutModal .modal-head h3': ['多平台赛前对手侦察', 'Pre-Match Opponent Scouting'],
+      '#scoutMainTabs [data-stab="dossier"]': ['对手预测与简报', 'Dossier & Stats'],
+      '#scoutMainTabs [data-stab="import"]': ['多平台导入 Demo', 'Auto-Watch & Import'],
+      '#btnCloseScoutModal': ['关闭', 'Close'],
+      '#scoutSideGroup [data-side="T"]': ['进攻端 T', 'T Side'],
+      '#scoutSideGroup [data-side="CT"]': ['防守端 CT', 'CT Side'],
+      '#scoutFocusGroup [data-focus="pistol"]': ['手枪局专项', 'Pistol Focus'],
+      '#scoutFocusGroup [data-focus="full"]': ['长枪 Timing', 'Gun Timing'],
+      '#scoutFocusGroup [data-focus="force"]': ['强起局', 'Force'],
+      '#scoutFocusGroup [data-focus="all"]': ['全局', 'All'],
+      '#btnGenScoutCard': ['刷新简报图', 'Refresh Card'],
+      '#btnExportDualCards': ['导出 T+CT 双面简报', 'Export T+CT Pack'],
+      '#cloneModal .modal-head h3': ['战术视频库与 5 人复刻', '5-POV Tactic Video Library'],
+      '#cloneMainTabs [data-ctab="library"]': ['战术视频库', 'Video Library'],
+      '#cloneMainTabs [data-ctab="record"]': ['录制新战术', 'Record New Tactic'],
+      '#btnCloseCloneModal': ['关闭', 'Close'],
+      '#dojoModal .modal-head h3': ['个人道具积累库与互动练习台', 'Utility Library & In-Game Trainer'],
+      '#btnCloseDojoModal': ['关闭', 'Close'],
+      '#reviewModal .modal-head h3': ['第三人称避墙录制审核队列', '3P Anti-Occlusion Review Queue'],
+      '#btnCloseReviewModal': ['关闭', 'Close'],
+    };
+
+    const applyUiLang = (lang) => {
+      const isEn = lang === 'en';
+      window.__uiLang = isEn ? 'en' : 'zh';
+      document.documentElement.lang = isEn ? 'en' : 'zh-CN';
+      document.title = isEn ? 'CS2 Tactical War Room' : 'CS2 战术复盘台 · 桌面工作站';
+      const idx = isEn ? 1 : 0;
+      for (const [sel, pair] of Object.entries(I18N_MAP)) {
+        const el = document.querySelector(sel);
+        if (el) el.textContent = pair[idx];
+      }
+      // Translate checkbox labels cleanly while preserving <input>
+      const chkLabels = {
+        optFov: ['视野', 'FOV'],
+        optNames: ['名字', 'Names'],
+        optNades: ['道具', 'Nades'],
+        optTrail: ['尾迹', 'Trails'],
+        optRouteNades: ['道具', 'Nades'],
+      };
+      for (const [cid, pair] of Object.entries(chkLabels)) {
+        const inp = $(cid);
+        if (inp && inp.parentElement) {
+          const nodes = [...inp.parentElement.childNodes].filter((n) => n.nodeType === 3);
+          if (nodes.length) nodes[nodes.length - 1].textContent = ' ' + pair[idx];
+        }
+      }
+      // Translate play button & round filter options
+      if ($('btnPlayPause')) {
+        $('btnPlayPause').textContent = state.playing ? (isEn ? '⏸ Pause' : '⏸ 暂停') : (isEn ? '▶ Play' : '▶ 播放');
+      }
+      const rfMap = {
+        pistol: ['仅手枪局', 'Pistol Only'],
+        all: ['全部回合', 'All Rounds'],
+        eco: ['含 ECO 局', 'Eco Rounds'],
+        force: ['含强起/半起', 'Force / Half'],
+        full: ['含长枪局', 'Full Buy'],
+      };
+      if ($('roundFilterSelect')) {
+        [...$('roundFilterSelect').options].forEach((opt) => {
+          if (rfMap[opt.value]) opt.textContent = rfMap[opt.value][idx];
+        });
+      }
+      // Translate floor level dropdown & Matches header
+      const lvMap = { auto: ['自动楼层', 'Auto Level'], upper: ['仅上层', 'Upper Only'], lower: ['仅下层', 'Lower Only'] };
+      if ($('optLevel')) {
+        [...$('optLevel').options].forEach((opt) => {
+          if (lvMap[opt.value]) opt.textContent = lvMap[opt.value][idx];
+        });
+      }
+      const matchH3 = document.querySelector('.left-panel .card:nth-child(2) h3');
+      if (matchH3 && matchH3.firstChild && matchH3.firstChild.nodeType === 3) {
+        matchH3.firstChild.textContent = isEn ? 'Matches ' : '场次 ';
+      }
+      if ($('btnLangToggle')) {
+        $('btnLangToggle').textContent = isEn ? '中' : 'EN';
+      }
+      updatePlayBtn();
+      updateSyncUI();
+    };
+
+    const urlLang = new URLSearchParams(window.location.search).get('lang');
+    const initLang = urlLang === 'en' || urlLang === 'zh'
+      ? urlLang
+      : (localStorage.getItem('cs2_warroom_lang') || 'zh');
+    applyUiLang(initLang);
+    if ($('btnLangToggle')) {
+      $('btnLangToggle').addEventListener('click', () => {
+        const nextLang = window.__uiLang === 'en' ? 'zh' : 'en';
+        localStorage.setItem('cs2_warroom_lang', nextLang);
+        applyUiLang(nextLang);
       });
     }
 

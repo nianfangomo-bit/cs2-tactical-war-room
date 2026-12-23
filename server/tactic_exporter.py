@@ -19,8 +19,14 @@ def find_ffmpeg_binary() -> Optional[str]:
     in_path = shutil.which("ffmpeg")
     if in_path:
         return in_path
+    try:
+        import imageio_ffmpeg  # type: ignore
+        bundled = imageio_ffmpeg.get_ffmpeg_exe()
+        if bundled and Path(bundled).is_file():
+            return bundled
+    except Exception:
+        pass
     known = [
-        r"D:\AI-Voice\GPT-SoVITS\GPT-SoVITS-v2pro-20250604\runtime\ffmpeg.exe",
         r"C:\ffmpeg\bin\ffmpeg.exe",
         r"D:\ffmpeg\bin\ffmpeg.exe",
     ]

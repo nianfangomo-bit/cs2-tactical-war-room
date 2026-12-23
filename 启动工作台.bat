@@ -15,7 +15,7 @@ if errorlevel 1 (
     exit /b 1
 )
 
-python -c "import demoparser2, pandas, PIL" >nul 2>nul
+python -c "import demoparser2, pandas, PIL, imageio_ffmpeg" >nul 2>nul
 if errorlevel 1 (
     echo [提示] 首次运行检测到缺少依赖，正在自动安装 requirements.txt ...
     python -m pip install -r requirements.txt
