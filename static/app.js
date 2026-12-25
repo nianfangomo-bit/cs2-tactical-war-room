@@ -1677,7 +1677,12 @@
       '#scoutFocusGroup [data-focus="force"]': ['强起局', 'Force'],
       '#scoutFocusGroup [data-focus="all"]': ['全局', 'All'],
       '#btnGenScoutCard': ['刷新简报图', 'Refresh Card'],
+      '#btnOpenScoutCardFile': ['定位当前图', 'Locate PNG'],
       '#btnExportDualCards': ['导出 T+CT 双面简报', 'Export T+CT Pack'],
+      '#btnCopyAiPrompt': ['复制给 DS / AI', 'Copy Prompt for AI'],
+      '#btnRefreshScoutPool': ['刷新', 'Refresh'],
+      '#scoutKeyRoundsCard .sc-label': ['最近场次必看关键回合（手枪局 / 首长枪 / CT 前压 · 点一下直跳 2D 复盘）', 'Recent Matches Key Rounds (Pistol / 1st Gun / CT Push · Click to Jump to 2D Replay)'],
+      '#scoutGunTimingCard .sc-label': ['长枪第一时间击杀 Timing 分布（首杀时间段 · 拿首杀率 · 首杀胜率）', 'Gun-Round First-Kill Timing Distribution (Time Buckets · FK% · Win-after-FK%)'],
       '#cloneModal .modal-head h3': ['战术视频库与 5 人复刻', '5-POV Tactic Video Library'],
       '#cloneMainTabs [data-ctab="library"]': ['战术视频库', 'Video Library'],
       '#cloneMainTabs [data-ctab="record"]': ['录制新战术', 'Record New Tactic'],
@@ -1739,6 +1744,19 @@
       const matchH3 = document.querySelector('.left-panel .card:nth-child(2) h3');
       if (matchH3 && matchH3.firstChild && matchH3.firstChild.nodeType === 3) {
         matchH3.firstChild.textContent = isEn ? 'Matches ' : '场次 ';
+      }
+      if ($('scoutPlayerSearch')) {
+        $('scoutPlayerSearch').placeholder = isEn ? 'Search nickname or SteamID64...' : '搜索对手昵称或 SteamID64...';
+      }
+      const rsMap = {
+        clean: ['主干流向 (清爽)', 'Main Corridors (Clean)'],
+        minimal: ['极简 (仅大方向)', 'Minimal (Macro Only)'],
+        raw: ['全量细线', 'All Raw Paths'],
+      };
+      if ($('scoutRouteStyle')) {
+        [...$('scoutRouteStyle').options].forEach((opt) => {
+          if (rsMap[opt.value]) opt.textContent = rsMap[opt.value][idx];
+        });
       }
       if ($('btnLangToggle')) {
         $('btnLangToggle').textContent = isEn ? '中' : 'EN';
@@ -3474,7 +3492,7 @@
         }
       } finally {
         $('btnGenScoutCard').disabled = false;
-        $('btnGenScoutCard').textContent = '刷新简报图';
+        $('btnGenScoutCard').textContent = window.__uiLang === 'en' ? 'Refresh Card' : '刷新简报图';
       }
     };
 
@@ -3858,6 +3876,153 @@
         body: JSON.stringify({ path: scoutLastCardPath }),
       });
     });
+    const buildScoutAiPrompt = (d) => {
+      const isEn = window.__uiLang === 'en';
+      const t = d.target || {};
+      const preds = d.predictions || {};
+      const gtT = d.details?.gun_timing?.T || {};
+      const gtCT = d.details?.gun_timing?.CT || {};
+      const ctAgg = d.details?.ct_aggression || {};
+      const habits = d.player_habits || [];
+      const krs = (d.recent_key_rounds || []).slice(0, 12);
+      const utils = (d.details?.signature_utilities || []).slice(0, 4);
+
+      const fmtSide = (side) => {
+        const sp = preds[side] || {};
+        return ['pistol', 'force', 'full'].map((ek) => {
+          const c = sp[ek];
+          if (!c || !c.n) return null;
+          if (side === 'T') {
+            const cc = c.counts || {};
+            return `- ${side} ${c.econ_label} (n=${c.n}, WR ${c.win_rate_pct}%): A:${cc['A区'] || 0} / Mid:${cc['中路'] || 0} / B:${cc['B区'] || 0} (via Mid: ${c.via_mid_count || 0})`;
+          }
+          const ad = c.avg_defenders || {};
+          return `- ${side} ${c.econ_label} (n=${c.n}, WR ${c.win_rate_pct}%): 7-13s avg defenders ${c.avg_shape || '-'} (A:${ad['A区'] || 0} / Mid:${ad['中路'] || 0} / B:${ad['B区'] || 0})`;
+        }).filter(Boolean).join('\n');
+      };
+
+      const fmtFk = (gt, label) => {
+        if (!gt || !gt.fk_n) return `- ${label}: no samples`;
+        const bks = (gt.fk_buckets || []).map((b) => `${b.label} ${b.pct}% (${b.count}/${gt.fk_n})`).join(' | ');
+        return `- ${label} (n=${gt.fk_n}): median ${gt.median_fk_sec}s, avg ${gt.avg_first_kill_sec}s, team FK ${gt.got_fk_pct}%, win-after-FK ${gt.win_after_fk_pct}% | ${bks}`;
+      };
+
+      const habitLines = habits.map((h) =>
+        `- ${h.name} (${h.matches} matches, ${h.rounds}r): consistency T:${h.t_consistency_pct}% / CT:${h.ct_consistency_pct}%, first-contact ${h.first_contact_pct}%, FK ${h.first_kill_pct}%, opening utils ${h.utils_per_round}/r, T-solo ${h.solo_pct}%, CT-push ${h.ct_push_pct}%, tags=[${(h.tags || []).join(', ')}]`
+      ).join('\n');
+
+      const krLines = krs.map((k) =>
+        `- [${k.demo_short}] R${k.round_num} ${k.side} ${k.tag} (${k.is_win ? 'W' : 'L'}): ${k.summary}`
+      ).join('\n');
+
+      const utilLines = utils.map((u) =>
+        `- ${u.team} ${u.thrower} @ ${u.sec}s: ${u.zone} ${u.kind_cn} (${u.style}) x${u.use_count}`
+      ).join('\n');
+
+      if (isEn) {
+        return [
+          `You are an experienced CS2 tactical coach & IGL analyst. Analyze the opponent below strictly based on the verified local demo statistics (exported by CS2 Tactical War Room).`,
+          ``,
+          `## Anti-Overfitting Rules (STRICT)`,
+          `1. NEVER invent stats, positions, or grenades not listed below.`,
+          `2. Respect sample sizes: treat small samples (e.g., pistol n<=7) as light tendencies, not certainties.`,
+          `3. Do NOT pin fixed map positions onto players with low Shannon-entropy consistency (<45%) — they dynamically swap/fill spots based on spawn.`,
+          ``,
+          `## Opponent Profile`,
+          `- Map: ${d.map_name} (${d.map_cn || d.map_name})`,
+          `- Target: ${t.name} | Sample: ${t.matches_count} unique matches / ${t.total_rounds} rounds (${t.stack_size}-stack, WR ${t.win_rate_pct}%)`,
+          ``,
+          `## 1. Economy-Split Direction Stats`,
+          fmtSide('T'),
+          fmtSide('CT'),
+          ``,
+          `## 2. Gun-Round First-Kill Timing`,
+          fmtFk(gtT, 'T Gun Rounds'),
+          fmtFk(gtCT, 'CT Gun Rounds'),
+          `- CT Early Push (<14s): ${ctAgg.team_push_pct || 0}% (${ctAgg.team_pushes || 0}/${ctAgg.ct_rounds || 0} rounds), top push spot: ${ctAgg.favorite_team_zone || '-'}`,
+          ``,
+          `## 3. Position-Agnostic Math Habit Profiles (Shannon Entropy)`,
+          habitLines || '- None',
+          ``,
+          `## 4. Signature Opening Utilities`,
+          utilLines || '- None',
+          ``,
+          `## 5. Recent Matches Key Rounds (Newest First)`,
+          krLines || '- None',
+          ``,
+          `## Please Give Me:`,
+          `1. **First 4 Rounds Gameplan (Pistol + Force + 1st Gun):** Practical anti-strat ideas grounded in sample size (no generic cliches).`,
+          `2. **Tempo & Habit Exploits:** How to punish their first-kill timing window, CT push tendencies, utility core, and any high-consistency player.`,
+          `3. **Top 3 Key Rounds to Watch in 2D/POV:** Pick the 3 most informative rounds from Section 5 and tell me exact questions to check when watching them.`,
+        ].join('\n');
+      }
+
+      return [
+        `你是一名资深 CS2 战队教练兼指挥分析师。请严格基于下面由「CS2 战术复盘台」本地解析导出的客观硬统计数据，帮我拆解这个对手并给出实战备战方案。`,
+        ``,
+        `## 严格防过拟合约束`,
+        `1. 严禁编造下方未出现的数据、站位或道具；所有判断必须标注对应的原始样本量 (x/n)。`,
+        `2. 区分样本权重：手枪局等小样本仅作轻度倾向参考，切忌过度下绝对结论。`,
+        `3. 严禁给香农熵规律度低 (<45%) 的选手硬贴固定地图站位——他们属于「按出生身位灵活补位」型选手，请从行为特征（首接触、道具核心、单走、前压）切入分析。`,
+        ``,
+        `## 对手基础档案`,
+        `- 地图：${d.map_cn || d.map_name} (${d.map_name})`,
+        `- 目标样本：${t.name} ｜ ${t.matches_count} 场去重对局 / ${t.total_rounds} 回合（${t.stack_size} 人车队 · 总胜率 ${t.win_rate_pct}%）`,
+        ``,
+        `## 一、分经济方向原始统计`,
+        fmtSide('T'),
+        fmtSide('CT'),
+        ``,
+        `## 二、长枪第一时间击杀 Timing & CT 前压`,
+        fmtFk(gtT, '进攻端 T 长枪'),
+        fmtFk(gtCT, '防守端 CT 长枪'),
+        `- CT 开局 <14s 前压：全队 ${ctAgg.team_push_pct || 0}%（${ctAgg.team_pushes || 0}/${ctAgg.ct_rounds || 0} 局），高频前压点：${ctAgg.favorite_team_zone || '-'}`,
+        ``,
+        `## 三、车队数学习惯画像（香农熵算法，不绑死位置）`,
+        habitLines || '- 暂无',
+        ``,
+        `## 四、招牌开局道具 Top 4`,
+        utilLines || '- 暂无',
+        ``,
+        `## 五、最近场次必看关键回合（按最新对局排序）`,
+        krLines || '- 暂无',
+        ``,
+        `## 请帮我输出 3 块可直接落地的内容：`,
+        `1. **开局前 4 分（手枪局 + 强起 + 首个长枪局）博弈思路**：结合 T/CT 各自样本量，给出具体可执行的对策与防前压注意点（不要空泛套话）。`,
+        `2. **节奏与人员习惯针对**：结合他们的长枪首杀集中时段、拿首杀胜率、道具核心与高规律度/爱抢首杀成员，给出打乱对方节奏的切入点。`,
+        `3. **最值得点进 2D 雷达重点复盘的 3 个回合**：从上面「第五部分」挑出 3 个最关键的回合，告诉我打开 2D 回放后重点盯什么细节（如道具配合、回防时机、补位习惯）。`,
+      ].join('\n');
+    };
+
+    if ($('btnCopyAiPrompt')) {
+      $('btnCopyAiPrompt').addEventListener('click', async () => {
+        if (!scoutCurrentDossier) return;
+        const promptText = buildScoutAiPrompt(scoutCurrentDossier);
+        const btn = $('btnCopyAiPrompt');
+        const isEn = window.__uiLang === 'en';
+        try {
+          await navigator.clipboard.writeText(promptText);
+          btn.textContent = isEn ? 'Copied! Paste to DS/AI' : '已复制！直接粘给 DS';
+          setTimeout(() => {
+            btn.textContent = isEn ? 'Copy Prompt for AI' : '复制给 DS / AI';
+          }, 2600);
+        } catch (e) {
+          const ta = document.createElement('textarea');
+          ta.value = promptText;
+          ta.style.position = 'fixed';
+          ta.style.left = '-9999px';
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          document.body.removeChild(ta);
+          btn.textContent = isEn ? 'Copied! Paste to DS/AI' : '已复制！直接粘给 DS';
+          setTimeout(() => {
+            btn.textContent = isEn ? 'Copy Prompt for AI' : '复制给 DS / AI';
+          }, 2600);
+        }
+      });
+    }
+
     $('btnExportDualCards').addEventListener('click', async () => {
       if (!scoutCurrentDossier) return;
       const btn = $('btnExportDualCards');
